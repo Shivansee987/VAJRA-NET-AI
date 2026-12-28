@@ -1,37 +1,35 @@
-# Test cases and validation plan
+# Test cases
 
-## Automated backend tests
-
-Run from the repository root:
+Run the backend suite from the repository root:
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-The current suite checks:
+The test fixtures are synthetic and make no claim about real notices or organizations.
 
-| Case | Expected result |
-|---|---|
-| Extract explicitly labeled organization, notification number, date lines and HTTPS application link | Parsed values/fields contain the supplied test text |
-| Compare a document with an empty catalog | `Insufficient Evidence`; no citations |
-| Compare all detected fields to a clearly synthetic fixture reference | Supported outcome with a citation on each evidence item |
-| Change a date for the exact matched synthetic notice | `Discrepancy Detected` with a cited `important_dates` conflict |
-| Upload a valid generated PDF with an empty catalog | `200`, insufficient outcome, and a retrievable persisted report |
-| Upload non-PDF bytes using a PDF MIME declaration | `415` |
-| Exceed configured upload size | `413` |
+The heavyweight real-checkpoint tests are opt-in:
 
-The synthetic reference is defined in a test and is never placed in the runtime catalog.
+```powershell
+$env:VAJRA_RUN_MODEL_TESTS="1"
+backend\.venv\Scripts\python.exe -m pytest backend\tests\test_model_inference.py -q
+```
 
-## Manual browser checks
+| Case | Expected behavior | Coverage |
+|---|---|---|
+| Matching approved reference | Supported fields include source/hash/page citations | API/service integration |
+| Conflicting deadline | Deadline marked discrepancy; verdict not supported | API/service integration |
+| Conflicting eligibility | Eligibility discrepancy is preserved | API/service integration |
+| No approved reference | Insufficient evidence; no invented citation | API/service integration |
+| Invalid/malformed PDF | Rejected with client error; no report saved | Upload/API integration |
+| Duplicate reference | Duplicate source/hash rejected | Ingestion/API integration |
+| Unauthorized approval | Rejected without changing pending status | Curator auth/API integration |
+| Approved-only semantic retrieval | Pending source excluded; approved source ranked/cited | SQLite vector fallback integration |
+| NLI mapping | Model labels/scores map to supported, contradicted or insufficient, including cutoff | Unit |
+| Citation correctness | Citation identifies the retrieved approved version, hash, page and excerpt | Service integration |
+| Version history | Pending revision does not displace approved version; approval supersedes prior | API/service integration |
+| Source PDF access | Pending document unavailable; approved source can be viewed | API integration |
+| Evaluation helpers | Precision/recall/F1, Recall@K, MRR and timing aggregation on labeled values | Unit |
+| Cached model inference | 384D semantic embeddings, NLI label mapping, and NER suggestion | Opt-in local-checkpoint integration |
 
-1. Start backend and frontend using the README commands. Confirm the dashboard API indicator is connected and empty-state analytics show zero actual reports.
-2. Open **Recruitment verification**, choose a valid public or synthetic test PDF, and confirm the filename/size are visible before submit.
-3. With the default empty catalog, confirm the report says **Insufficient Evidence** and does not present a source citation.
-4. Check the report appears on the dashboard/history, open its detail, and verify refresh retains the result.
-5. Test a non-PDF, an encrypted PDF, an oversized file, and a scanned PDF with/without Tesseract; confirm explicit validation/errors.
-6. Add a reviewed test catalog entry only in a local test copy, then test matching and conflicting fields. Remove it afterward; never represent test content as genuine evidence.
-7. Check keyboard navigation, focus visibility, narrow viewport layout, and browser console/API errors.
-
-## Boundaries
-
-The automated tests use synthetic text and a synthetic citation URL. They establish code behavior, not real-world source validity, OCR accuracy, official-source coverage, production security, or predictive AI/ML performance.
+These are functional tests with generated PDFs and synthetic data, not an accuracy benchmark. AI checkpoint loading, real-world extraction accuracy, OCR, and live PostgreSQL retrieval require separate environment-specific validation.

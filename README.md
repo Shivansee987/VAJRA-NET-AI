@@ -2,54 +2,65 @@
 
 **Verify Intelligence. Detect Deception. Build Trust.**
 
-An evidence-led B.Tech CSE project foundation for analyzing public defence recruitment notices. Phase 1 extracts information from PDF notices, compares extracted values with a locally maintained reference catalog, and presents field-level evidence and citations.
+An evidence-led B.Tech CSE project for reviewing public defence recruitment notices. Phase 1 provides PDF extraction and report history; Phases 2 and 3 add curated reference governance, approved-only retrieval, optional pretrained NLP/NLI models, deterministic cited explanations, and evaluation tooling.
 
-> **Evidence policy:** The included official-reference catalog is empty. With no matching catalog record, the application returns **Insufficient Evidence**. It does not browse the web, invent sources, or treat a document as verified merely because it looks official.
+> **Evidence policy:** The runtime reference database starts empty. A reference is searchable only after an authorized curator reviews and approves its public source. No official notices are bundled. A missing match or coverage gap yields **Insufficient Evidence**. Similarity scores are retrieval ranks, not proof of authenticity.
 
-## What works in this phase
+## What is implemented
 
-- Responsive landing page, dashboard, recruitment verification, report history, report detail, and platform notes.
-- FastAPI health, PDF analysis, and saved-report APIs.
-- Bounded PDF uploads (10 MB and 100 pages by default), PDF signature and content-type checks, text extraction with PyMuPDF, and optional OCR for scanned pages.
-- Conservative extraction of labeled organization, recruitment title, notification number, important dates, eligibility, and HTTPS application links.
-- Exact, field-level comparison against an administrator-curated JSON reference catalog, with citations, discrepancy details, and explicit coverage gaps.
-- Persisted verification reports using SQLite by default, or PostgreSQL when configured.
-- Automated backend tests for extraction, evidence decisions, upload validation, and report persistence.
-
-Website risk analysis, defence-news claim checking, semantic retrieval, and generated explanations are **not implemented in Phase 1**. See [the methodology and future work](docs/methodology.md).
+- Responsive React/TypeScript dashboard, recruitment report, report history, source review, model status, and about pages.
+- FastAPI APIs for PDF analysis, reference ingestion/review/versioning, approved-only search, claim assessment, model status, and saved reports.
+- PDF type/signature/size/page validation, PyMuPDF extraction, optional Tesseract OCR, field-label rules, optional NER suggestions, and explicit missing fields.
+- SHA-256 reference deduplication, HTTPS/public-host checks, shared curator-token authorization, required human approval attestation, version history, and source-document viewing only after approval.
+- Chunk-level reference citations and cosine vector retrieval. PostgreSQL uses `pgvector`; SQLite stores vectors as JSON and ranks them locally. Sentence Transformers is used when its model is cached; otherwise a clearly labeled lexical vector fallback is used.
+- Optional pretrained NLI comparison. Without model weights, NLI is marked unavailable and uncategorized claims remain insufficient; exact field comparisons still work.
+- Deterministic evidence-grounded explanation templates (no LLM calls and no generated citations).
+- Evaluation CLI for extraction precision/recall/F1, NLI accuracy/macro-F1, retrieval Recall@K/MRR, and response-time statistics. No real-world model metrics are claimed.
 
 ## Prerequisites
 
-- Python 3.11 or later (tested with Python 3.13).
-- Node.js 20 or later and npm.
-- Optional for scanned PDFs: the Tesseract OCR executable installed and available on `PATH`. Python OCR/image packages are included in backend requirements.
-- Optional for PostgreSQL: PostgreSQL 15+ and a database/user. SQLite requires no separate service.
+- Python 3.11+ (validated in this workspace with Python 3.13).
+- Node.js 20+ and npm.
+- Optional scanned-PDF OCR: Tesseract executable on `PATH`.
+- Optional pretrained inference: install [backend/requirements-ai.txt](backend/requirements-ai.txt) and cache the configured weights (details below).
+- Optional PostgreSQL: PostgreSQL with the `vector` extension available. SQLite is the local default.
 
-## Setup
-
-Run commands from the repository root in PowerShell.
+## Setup (PowerShell, repository root)
 
 ### Backend
 
 ```powershell
-py -3 -m venv backend\.venv
+py -3.13 -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install --upgrade pip
 backend\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
+```
+
+Set `CURATOR_API_KEY` in `.env` to a private random value of at least 32 characters. Generate one locally:
+
+```powershell
+backend\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Never put this key in `VITE_*`, source code, or a committed file. The reference-review UI accepts the key in memory for the current page; it does not persist it in browser storage.
+
+Run the API:
+
+```powershell
 backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 ```
 
-The default database is created at `backend\var\vajra_net.db`. The sample `.env` points to that same location. To use PostgreSQL, edit `.env` and set `DATABASE_URL`, for example:
+Default SQLite file: `backend\var\vajra_net.db`. To use PostgreSQL, configure `DATABASE_URL`, for example:
 
 ```dotenv
 DATABASE_URL=postgresql+psycopg://vajra_user:change-me@localhost:5432/vajra_net
 ```
 
-Do not commit `.env` or real credentials. See [.env.example](.env.example) and [database design](docs/database.md).
+Have a PostgreSQL administrator enable `CREATE EXTENSION vector` before first startup if the database role cannot create extensions itself. PostgreSQL was not available for validation in this workspace; SQLite is the tested runtime.
 
 ### Frontend
 
-In a second terminal at the repository root:
+In another terminal:
 
 ```powershell
 Set-Location frontend
@@ -57,73 +68,85 @@ npm install
 npm run dev
 ```
 
-The UI uses `http://127.0.0.1:8000/api` by default. To point it elsewhere, set `VITE_API_BASE_URL` before starting/building the frontend (for example `http://127.0.0.1:8000/api`). Never put secrets in `VITE_*` variables.
+Default UI/API: `http://127.0.0.1:5173/` and `http://127.0.0.1:8000/api`. Set `VITE_API_BASE_URL` before starting the UI only when the API is elsewhere; never put secrets in frontend variables.
 
-### Tests and production build
+### Optional pretrained models
+
+The base API works without ML packages. To activate local CPU inference, install the optional dependencies into `backend\.venv` and cache the configured public Hugging Face model snapshots. The API itself remains local-only and will not download weights when serving requests.
+
+```powershell
+backend\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r backend\requirements-ai.txt
+Set-Location backend
+.venv\Scripts\python.exe -m scripts.cache_models
+Set-Location ..
+```
+
+The cache command pins each public model repository to its resolved commit and downloads its safe tensor weights into `~/.cache/vajra-net-ai/models` (outside the repository). Set `MODEL_CACHE_DIR` in `.env` to override that location. Direct local-directory caching avoids Hugging Face snapshot symlinks on Windows. The models are Apache-2.0 for the MiniLM embedder and DeBERTa NLI checkpoint, and MIT for `dslim/bert-base-NER`; check each model card and institutional policy before use. `AI_MODELS_LOCAL_ONLY=true` remains enabled for API inference. If weights are unavailable, embedding search visibly uses the lexical fallback and NLI remains insufficient; model status reports the load state. NLI confidence is a raw, uncalibrated model score and is not proof of authenticity.
+
+On CPU, first model initialization may take a while and use several GB of RAM across all three models. The configured machine was assessed at 16 GB RAM with 12 CPU threads; GPU acceleration is not available in this environment.
+
+### Tests, frontend build, and labeled evaluation
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 Set-Location frontend
 npm run build
+Set-Location ..
+Set-Location backend
+.venv\Scripts\python.exe -m scripts.evaluate_models evaluation\labeled-example.jsonl
+Set-Location ..
 ```
 
-## Reference catalog
+`scripts.evaluate_models` evaluates caller-provided prediction labels; it does not run models. To run actual cached embedding, NLI, NER, extraction, retrieval, and end-to-end inference against the bundled labeled scenarios:
 
-`backend\reference_catalog.json` starts as an empty JSON array. Add an entry only after a human curator has checked the public source and its provenance. Required shape:
-
-```json
-[
-  {
-    "id": "reviewed-record-id",
-    "authority": "Issuing authority as shown by the curator",
-    "title": "Public notice title",
-    "source_url": "https://official.example.gov/public-notice",
-    "reviewed_at": "2026-01-15",
-    "fields": {
-      "organization": ["Authority name"],
-      "recruitment_title": ["Post title"],
-      "notification_number": ["Notice identifier"],
-      "important_dates": ["application_start: 15 January 2026"],
-      "eligibility": ["Eligibility text"],
-      "application_links": ["https://official.example.gov/recruitment/apply"]
-    }
-  }
-]
+```powershell
+Set-Location backend
+.venv\Scripts\python.exe -m scripts.run_inference_evaluation evaluation\synthetic-inference.jsonl
+Set-Location ..
 ```
 
-This example shows the schema only; its domain and values are not real official evidence. The application validates that the citation URL is HTTPS, but **does not independently authenticate the source or fetch the URL**. Catalog curation, source review, and timely updates are administrator responsibilities. Empty/omitted fields provide no comparison evidence.
+The inference run writes JSON and Markdown under `backend\evaluation\results\`. Its three examples are synthetic only; their scores are not model-performance claims. Replace them with consented, independently labeled evaluation data before reporting real-world results. Heavy checkpoint tests are opt-in with `$env:VAJRA_RUN_MODEL_TESTS="1"` before running `pytest backend\tests\test_model_inference.py`.
+
+## Curator workflow
+
+1. Configure a private `CURATOR_API_KEY`, run both servers, and open **Reference review**.
+2. Upload a public PDF and enter its notice metadata and source URL. The backend checks HTTPS/public-host syntax, validates/parses the PDF, computes SHA-256, and rejects duplicates.
+3. Newly ingested versions have `pending` status. Pending documents are not searchable and never enter verification.
+4. A curator independently checks the issuing authority/source and public accessibility, records notes, and approves. Approval creates page-aware chunks and embeddings.
+5. To update a source, submit a new version under the same reference ID. It remains pending; the prior approved version remains active until the new version is approved, then the prior one becomes superseded.
+
+Automated URL checks do not prove domain ownership or official status. The app never fetches a supplied URL; source authenticity and legal/public access review remain human responsibilities. The shared API key establishes one curator role, not individual identity or a production-grade multi-user authorization system.
+
+`backend\reference_catalog.json` is retained as an empty Phase 1 schema artifact and is **not** the runtime catalog. Runtime approved references and their documents are stored in the configured database.
 
 ## Project structure
 
 ```text
 backend/
-  app/                 FastAPI routes, settings, database models, PDF and comparison services
-  tests/               Focused unit and API tests
-  reference_catalog.json
+  app/                 FastAPI APIs, SQLAlchemy entities, PDF, retrieval, NLP/NLI, and evaluation services
+  scripts/             Labeled evaluation CLI
+  tests/               Synthetic unit/API workflow tests
+  requirements-ai.txt  Optional PyTorch/Transformers/Sentence Transformers packages
 frontend/
-  src/                 React + TypeScript application and reusable UI components
-docs/
-  api.md
-  architecture.md
-  database.md
-  methodology.md
-  test-cases.md
-requirements.txt       Python dependency entry point
+  src/                 React UI, report rendering, curator review, and API client
+docs/                  API, architecture, schema, methodology, evaluation, and tests
+requirements.txt       Base backend dependencies
 ```
 
 ## Documentation
 
-- [Architecture and data flow](docs/architecture.md)
-- [API contract](docs/api.md) (interactive OpenAPI at `http://127.0.0.1:8000/docs`)
-- [Database design](docs/database.md)
-- [AI/ML methodology, evaluation plan, and future scope](docs/methodology.md)
-- [Test cases and validation plan](docs/test-cases.md)
+- [API contract](docs/api.md) · Swagger/OpenAPI at `http://127.0.0.1:8000/docs`
+- [Architecture and trust boundaries](docs/architecture.md)
+- [Database schema and version policy](docs/database.md)
+- [AI/ML methodology](docs/methodology.md)
+- [Evaluation guide and dataset contract](docs/evaluation.md)
+- [Automated and manual test cases](docs/test-cases.md)
 
 ## Safety and limitations
 
-- The tool is an informational comparison aid, not an official determination or legal advice.
-- PDFs are parsed in memory and their contents are **not** saved as uploaded files. Reports store extracted values and comparison evidence in the configured database.
-- Links embedded in PDFs are treated as text; the backend never fetches a supplied or extracted URL, reducing SSRF exposure.
-- OCR is optional at runtime and requires the Tesseract executable. Oversized pages, encrypted documents, invalid PDFs, and unextractable documents are rejected with an actionable error.
-- Labeled text extraction is deliberately simple. Unusual layouts, tables, scanned pages without OCR, and unlabeled claims may not be extracted.
-- The default development server is intended for local development; production deployment needs TLS, authentication/authorization, rate limiting, managed database migrations, operational monitoring, and a reviewed catalog-governance process.
+- This independent educational project is not affiliated with or endorsed by the Indian Armed Forces or any defence authority. It is not an official determination or legal advice.
+- Uploaded notice PDFs are analyzed in memory and not retained. Curator-ingested reference PDFs are stored in the configured database for review, source viewing, and version history.
+- URLs are never fetched; private/local destinations are rejected during reference ingestion. Application links extracted from notices are displayed as untrusted text.
+- Rule-based extraction and token-classification scores are uncalibrated. They may miss tables, unusual layouts, scanned text without OCR, and unlabeled claims.
+- Sentence Transformers, NER, and NLI are not bundled with weights. Their absence is visible in model status. SQLite’s hashed lexical fallback is not contextual semantic retrieval.
+- Production deployment needs TLS, per-user identity/roles, rate limits, secure database permissions/migrations, retention controls, audit logs, threat modeling, and curator change control. Do not expose the development server directly to the public internet.

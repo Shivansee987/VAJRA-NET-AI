@@ -1,8 +1,20 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import DateTime, JSON, String
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
 
 from app.database import Base
 
@@ -19,4 +31,79 @@ class VerificationReport(Base):
     report: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+    )
+
+
+EMBEDDING_DIMENSIONS = 384
+
+
+class EmbeddingVector(TypeDecorator):
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(Vector(EMBEDDING_DIMENSIONS))
+        return dialect.type_descriptor(JSON())
+
+
+class ReferenceVersion(Base):
+    __tablename__ = "reference_versions"
+    __table_args__ = (
+        UniqueConstraint("reference_id", "version", name="uq_reference_version"),
+        Index("ix_reference_status_notification", "review_status", "notification_number"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    reference_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    authority: Mapped[str] = mapped_column(String(255), nullable=False)
+    organization: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recruitment_title: Mapped[str] = mapped_column(String(500), nullable=False)
+    notification_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    publication_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    application_start_date: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    application_deadline: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    eligibility_requirements: Mapped[str | None] = mapped_column(Text, nullable=True)
+    age_requirements: Mapped[str | None] = mapped_column(Text, nullable=True)
+    educational_qualifications: Mapped[str | None] = mapped_column(Text, nullable=True)
+    application_links: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    extracted_fields: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    document_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    verification_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    document_text: Mapped[str] = mapped_column(Text, nullable=False)
+    document_pages: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    document_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class ReferenceChunk(Base):
+    __tablename__ = "reference_chunks"
+    __table_args__ = (
+        UniqueConstraint("reference_version_id", "chunk_index", name="uq_reference_chunk"),
+        Index(
+            "ix_reference_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_with={"m": 16, "ef_construction": 64},
+        ).ddl_if(dialect="postgresql"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    reference_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("reference_versions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(EmbeddingVector(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )

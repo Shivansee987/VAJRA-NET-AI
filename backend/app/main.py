@@ -4,14 +4,15 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.database import Base, engine
-from app.models import VerificationReport  # noqa: F401 - registers the model metadata
+from app.database import initialize_database
+from app.models import ReferenceChunk, ReferenceVersion, VerificationReport  # noqa: F401 - registers model metadata
+from app.reference_routes import router as reference_router
 from app.routes import router
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    initialize_database()
     yield
 
 
@@ -25,6 +26,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().allowed_origins,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 app.include_router(router, prefix="/api")
+app.include_router(reference_router, prefix="/api")

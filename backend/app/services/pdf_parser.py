@@ -14,6 +14,7 @@ class ExtractedPDF:
     text: str
     page_count: int
     ocr_used: bool
+    page_texts: list[str]
 
 
 def extract_pdf_text(contents: bytes, max_pages: int) -> ExtractedPDF:
@@ -57,7 +58,20 @@ def extract_pdf_text(contents: bytes, max_pages: int) -> ExtractedPDF:
                     raise PDFExtractionError("OCR could not read this scanned document.") from error
             ocr_used = True
 
-        text = "\n".join(page_text).strip()
+        remaining = 1_500_000
+        bounded_page_text = []
+        for value in page_text:
+            selected = value[:remaining]
+            bounded_page_text.append(selected)
+            remaining -= len(selected)
+            if remaining <= 0:
+                break
+        text = "\n".join(bounded_page_text).strip()
         if not text:
             raise PDFExtractionError("No readable text could be extracted from this PDF.")
-        return ExtractedPDF(text=text[:1_500_000], page_count=document.page_count, ocr_used=ocr_used)
+        return ExtractedPDF(
+            text=text,
+            page_count=document.page_count,
+            ocr_used=ocr_used,
+            page_texts=bounded_page_text,
+        )

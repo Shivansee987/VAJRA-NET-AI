@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import VerificationReport
 from app.services.pdf_parser import PDFExtractionError, extract_pdf_text
-from app.services.recruitment import CatalogError, create_verification_report, load_catalog
+from app.services.verification import verify_recruitment_document
 
 
 router = APIRouter()
@@ -21,12 +21,12 @@ def health(db: Session = Depends(get_db)):
 
 
 @router.post("/verify/recruitment")
-async def verify_recruitment(file: UploadFile = File(...), db: Session = Depends(get_db)):
+def verify_recruitment(file: UploadFile = File(...), db: Session = Depends(get_db)):
     settings = get_settings()
     filename = Path((file.filename or "upload.pdf").replace("\\", "/")).name
     if not filename.lower().endswith(".pdf") or file.content_type != "application/pdf":
         raise HTTPException(status_code=415, detail="Upload a PDF file using the application/pdf content type.")
-    contents = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    contents = file.file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     if len(contents) > settings.max_upload_mb * 1024 * 1024:
         raise HTTPException(status_code=413, detail=f"PDF exceeds the {settings.max_upload_mb} MB limit.")
     if not contents.startswith(b"%PDF-"):
@@ -34,15 +34,10 @@ async def verify_recruitment(file: UploadFile = File(...), db: Session = Depends
 
     try:
         extracted_pdf = extract_pdf_text(contents, settings.max_pdf_pages)
-        catalog = load_catalog(settings.reference_catalog_path)
     except PDFExtractionError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    except CatalogError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
 
-    report = create_verification_report(
-        extracted_pdf.text, catalog, page_count=extracted_pdf.page_count, ocr_used=extracted_pdf.ocr_used
-    )
+    report = verify_recruitment_document(db, extracted_pdf, filename=filename)
     fields = report["extracted"]
     record = VerificationReport(
         filename=filename[:255],

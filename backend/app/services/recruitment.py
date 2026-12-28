@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -11,16 +12,37 @@ FIELD_LABELS = {
     "organization": "Organization",
     "recruitment_title": "Recruitment title",
     "notification_number": "Notification number",
+    "publication_date": "Publication date",
     "important_dates": "Important dates",
     "eligibility": "Eligibility",
+    "age_requirements": "Age requirements",
+    "educational_qualifications": "Educational qualifications",
     "application_links": "Application links",
 }
 
 DATE_LABELS = {
-    "application_start": r"(?:application|registration)\s+(?:start|begin|opening)\s+date",
-    "application_deadline": r"(?:last|closing|application)\s+(?:date|deadline)|deadline(?:\s+for\s+application)?",
+    "application_start": r"(?:application|registration)\s+(?:start|begin(?:ning)?|opening|commencement)\s+date",
+    "application_deadline": r"last\s+date(?:\s+(?:to|for)\s+(?:apply|applications?|submission))?|(?:closing|application)\s+(?:date|deadline)|deadline(?:\s+for\s+application)?",
+    "application_period": r"(?:application|registration)\s+(?:period|window|dates)",
     "exam_date": r"(?:written\s+)?(?:examination|exam)\s+date",
+    "publication_date": r"(?:publication|published|issue|notification)\s+date",
 }
+
+_MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+_DATE_TOKEN = re.compile(
+    rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|\d{{1,2}}(?:st|nd|rd|th)?(?:[-/.]|\s+){_MONTH}\.?(?:[-/.]|\s+)\d{{2,4}}|{_MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{2,4}})\b",
+    re.IGNORECASE,
+)
+_DATE_FORMATS = (
+    "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d",
+    "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y",
+    "%d/%m/%y", "%d-%m-%y", "%d.%m.%y",
+    "%d-%B-%Y", "%d-%b-%Y", "%d/%B/%Y", "%d/%b/%Y",
+    "%d.%B.%Y", "%d.%b.%Y",
+    "%d-%B-%y", "%d-%b-%y", "%d/%B/%y", "%d/%b/%y",
+    "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y",
+    "%d %B %y", "%d %b %y", "%B %d %y", "%b %d %y",
+)
 
 
 class OfficialReference(BaseModel):
@@ -46,7 +68,33 @@ class CatalogError(ValueError):
 
 
 def normalize(value: str) -> str:
+    value = re.sub(r"\s+", " ", value).strip()
+    prefix, separator, date_value = value.partition(":")
+    candidate = date_value.strip() if separator else value
+    normalized_date = normalize_date(candidate)
+    if normalized_date:
+        normalized_prefix = re.sub(r"[\W_]+", " ", prefix.casefold()).strip()
+        return f"{normalized_prefix}:{normalized_date}" if separator else normalized_date
     return re.sub(r"[\W_]+", " ", value.casefold(), flags=re.UNICODE).strip()
+
+
+def normalize_date(value: str) -> str | None:
+    cleaned = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", value.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"[,]", "", cleaned)
+    for date_format in _DATE_FORMATS:
+        try:
+            return datetime.strptime(cleaned, date_format).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _date_values(value: str) -> list[str]:
+    dates: list[str] = []
+    for match in _DATE_TOKEN.finditer(value):
+        raw_date = match.group(0)
+        dates.append(normalize_date(raw_date) or raw_date.strip())
+    return list(dict.fromkeys(dates))
 
 
 def _first_group(text: str, pattern: str) -> str | None:
@@ -58,6 +106,31 @@ def _label_value(text: str, label: str) -> str | None:
     return _first_group(text, rf"^\s*(?:{label})\s*[:\-]\s*([^\r\n]+)")
 
 
+def _is_section_heading(line: str) -> bool:
+    value = line.strip()
+    if not value or value.startswith(("-", "*", "\u2022")):
+        return False
+    return bool(re.match(r"^[A-Za-z][A-Za-z /&()\-]{1,55}\s*:\s*", value))
+
+
+def _label_block(text: str, label: str, *, max_lines: int = 10, max_chars: int = 2000) -> str | None:
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        match = re.match(rf"^\s*(?:{label})\s*(?::|[-\u2013\u2014])?\s*(.*?)\s*$", line, re.IGNORECASE)
+        if not match:
+            continue
+        parts = [match.group(1).strip()] if match.group(1).strip() else []
+        for continuation in lines[index + 1 : index + max_lines + 1]:
+            if not continuation.strip() or _is_section_heading(continuation):
+                break
+            parts.append(continuation.strip().lstrip("-* \u2022"))
+            if sum(len(part) for part in parts) >= max_chars:
+                break
+        result = re.sub(r"\s+", " ", " ".join(parts)).strip(" \t:;,")
+        return result[:max_chars] or None
+    return None
+
+
 def extract_recruitment_fields(text: str) -> dict[str, Any]:
     fields: dict[str, list[str]] = {}
     for key in FIELD_LABELS:
@@ -66,18 +139,41 @@ def extract_recruitment_fields(text: str) -> dict[str, Any]:
     for key, labels in {
         "organization": r"(?:organization|organisation|recruiting authority|department)",
         "recruitment_title": r"(?:recruitment title|post title|title of (?:the )?notification|advertisement for)",
-        "notification_number": r"(?:notification|advertisement|advt|notice)\s*(?:no\.?|number|#)",
-        "eligibility": r"(?:eligibility|educational qualification|essential qualification)",
+        "notification_number": r"(?:notification|advertisement|advt|notice)\s*(?:no\.?|number|#|id)",
+        "eligibility": r"(?:eligibility(?: criteria| requirements)?|essential qualification)",
+        "age_requirements": r"(?:age\s+(?:limit|requirement|criteria)|minimum\s+age)",
+        "educational_qualifications": r"(?:educational qualification|education requirement|minimum qualification)",
+        "publication_date": DATE_LABELS["publication_date"],
     }.items():
-        value = _label_value(text, labels)
+        if key == "publication_date":
+            continue
+        value = (
+            _label_block(text, labels)
+            if key in {"eligibility", "age_requirements", "educational_qualifications"}
+            else _label_value(text, labels)
+        )
         if value:
             fields[key] = [value]
 
     dates: list[str] = []
-    for label, pattern in DATE_LABELS.items():
-        value = _label_value(text, pattern)
-        if value:
-            dates.append(f"{label}: {value}")
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        for label, pattern in DATE_LABELS.items():
+            match = re.match(rf"^\s*(?:{pattern})\s*(?::|[-\u2013\u2014])?\s*(.*?)\s*$", line, re.IGNORECASE)
+            if not match:
+                continue
+            raw_value = match.group(1)
+            if not raw_value and index + 1 < len(lines) and not _is_section_heading(lines[index + 1]):
+                raw_value = lines[index + 1].strip()
+            values = _date_values(raw_value)
+            if label == "application_period" and len(values) > 1:
+                dates.append(f"application_start: {values[0]}")
+                dates.append(f"application_deadline: {values[-1]}")
+            else:
+                if label == "publication_date":
+                    fields["publication_date"].extend(values)
+                else:
+                    dates.extend(f"{label}: {value}" for value in values)
     fields["important_dates"] = dates
 
     urls = re.findall(r"https?://[^\s<>\]\[()\"']+", text, flags=re.IGNORECASE)
@@ -85,8 +181,12 @@ def extract_recruitment_fields(text: str) -> dict[str, Any]:
     for raw_url in urls:
         url = raw_url.rstrip(".,;:")
         parsed = urlparse(url)
-        if parsed.scheme == "https" and parsed.netloc and re.search(
-            r"apply|application|recruit|career", parsed.path + " " + parsed.query, re.IGNORECASE
+        url_line = next((index for index, line in enumerate(lines) if raw_url in line), -1)
+        context_lines = lines[max(0, url_line - 1) : url_line + 2] if url_line >= 0 else []
+        line_context = " ".join(context_lines)
+        if parsed.scheme == "https" and parsed.netloc and (
+            re.search(r"apply|application|recruit|career", parsed.netloc + parsed.path + " " + parsed.query, re.IGNORECASE)
+            or re.search(r"apply|application|recruit|career|candidate portal", line_context, re.IGNORECASE)
         ):
             application_urls.append(url)
     fields["application_links"] = list(dict.fromkeys(application_urls))

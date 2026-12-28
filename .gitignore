@@ -31,5 +31,25 @@ service-account*.json
 backend/var/
 *.db
 *.sqlite3
+*.sqlite
+*.db-wal
+*.db-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Local pretrained model files and Hugging Face caches
+models/
+model_cache/
+hf_cache/
+huggingface_cache/
+**/.cache/huggingface/
+*.safetensors
+*.pt
+*.pth
+*.onnx
+*.bin
+
+# Generated evaluation outputs (keep labeled input datasets under version control)
+backend/evaluation/results/
 .DS_Store
 Thumbs.db

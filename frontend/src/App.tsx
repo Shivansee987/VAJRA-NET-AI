@@ -5,13 +5,21 @@ import { Link, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { Activity, ArrowRight, Check, Clock3, FileCheck2, FileText, Fingerprint, Globe2, Radar, ShieldAlert, ShieldCheck, UploadCloud } from "lucide-react";
 import { api } from "./api";
 import {
-  AppShell, ButtonLink, EmptyState, ErrorMessage, EvidenceCard, FileName, Loading, MetricCard, PageHeading,
+  AppShell, ButtonLink, DownloadLink, EmptyState, ErrorMessage, EvidenceCard, FileName, Loading, MetricCard, PageHeading,
   Panel, StatusBadge, StatusLegend,
 } from "./components";
-import type { ReportSummary, VerificationReport, Verdict } from "./types";
+import ReferenceReview from "./ReferenceReview";
+import type { ModelStatus, ReportSummary, ReferenceRecord, VerificationReport, Verdict } from "./types";
 
 const DashboardChart = lazy(() => import("./DashboardChart"));
 const verdicts: Verdict[] = ["Supported by Official Evidence", "Discrepancy Detected", "Insufficient Evidence"];
+
+function modelStatusLabel(status: string) {
+  if (status === "loaded" || status === "ready") return "AI Model Active";
+  if (status === "lexical_fallback") return "Fallback Mode";
+  if (status === "unavailable") return "Model Unavailable";
+  return "Model Not Yet Loaded";
+}
 
 function Landing() {
   return <div className="min-h-screen overflow-hidden bg-ink text-slate-100">
@@ -50,12 +58,16 @@ function Landing() {
 
 function Dashboard() {
   const [reports, setReports] = useState<ReportSummary[] | null>(null);
+  const [approvedReferences, setApprovedReferences] = useState<ReferenceRecord[] | null>(null);
+  const [models, setModels] = useState<ModelStatus | null>(null);
   const [error, setError] = useState("");
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
 
   useEffect(() => {
     api.health().then(() => setApiOnline(true)).catch((reason: Error) => { setApiOnline(false); setError(reason.message); });
     api.reports().then(setReports).catch((reason: Error) => setError(reason.message));
+    api.approvedReferences().then(setApprovedReferences).catch((reason: Error) => setError(reason.message));
+    api.modelStatus().then(setModels).catch((reason: Error) => setError(reason.message));
   }, []);
 
   const chartData = useMemo(() => verdicts.map((verdict) => ({
@@ -71,8 +83,20 @@ function Dashboard() {
       <MetricCard label="Recent reports" value={reports ? String(reports.length) : "—"} note="Latest saved reports (up to 100)" icon={FileText} />
       <MetricCard label="Evidence supported" value={reports ? String(reports.filter((r) => r.verdict === verdicts[0]).length) : "—"} note="All extracted fields matched" icon={ShieldCheck} tone="mint" />
       <MetricCard label="Discrepancies" value={reports ? String(reports.filter((r) => r.verdict === verdicts[1]).length) : "—"} note="Compared against catalog records" icon={ShieldAlert} />
-      <MetricCard label="Reference catalog" value={reports ? "Local" : "—"} note="No public sources are bundled" icon={FileCheck2} tone="mint" />
+      <MetricCard label="Approved references" value={approvedReferences ? String(approvedReferences.length) : "—"} note="Only reviewed versions are searchable" icon={FileCheck2} tone="mint" />
     </div>
+    <Panel className="mt-5 p-5 sm:p-6">
+      <div className="mb-4"><p className="text-sm font-medium text-white">Model inference status</p><p className="mt-1 text-xs text-slate-500">Unavailable pretrained models are never represented as completed AI inference.</p></div>
+      {models ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          ["Embeddings", models.embedding.status, models.embedding.implementation],
+          ["NLI", models.nli.status, models.nli.model],
+          ["Named entities", models.ner.status, models.ner.model],
+          ["Explanations", models.explanation.status, models.explanation.method],
+        ].map(([label, status, detail]) => <div key={label} className="rounded-lg border border-white/[0.06] bg-white/[0.015] p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-200">{label}</p><span className={`rounded-full px-2 py-1 text-[9px] ${status === "loaded" || status === "ready" ? "bg-mint/10 text-mint" : status === "unavailable" ? "bg-rose-300/10 text-rose-200" : "bg-amber-100/[0.06] text-amber-200"}`}>{modelStatusLabel(status)}</span></div><p className="mt-2 break-words text-[10px] leading-4 text-slate-500">{detail}</p></div>)}
+      </div> : <Loading label="Checking local model state…" />}
+      <p className="mt-3 text-[10px] text-slate-600">Without cached model weights, retrieval uses explicitly labeled lexical vectors, NLI remains insufficient, and explanations stay deterministic.</p>
+    </Panel>
     <div className="mt-5 grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
       <Panel className="p-5 sm:p-6"><div className="flex items-start justify-between"><div><p className="text-sm font-medium text-white">Verification outcomes</p><p className="mt-1 text-xs text-slate-500">Counts from saved analysis reports</p></div><Activity size={17} className="text-cyan" /></div>
         {reports?.length ? <div className="mt-6 h-[205px]"><Suspense fallback={<Loading label="Loading analytics…" />}><DashboardChart data={chartData} /></Suspense></div> : reports ? <EmptyState icon={Radar} title="No verification data yet" detail="Analyze a recruitment notice to populate this chart with actual results." action={<ButtonLink to="/recruitment">Start an analysis <ArrowRight size={13} /></ButtonLink>} /> : <Loading />}</Panel>
@@ -98,7 +122,7 @@ function Recruitment() {
     finally { setBusy(false); }
   }
 
-  return <><PageHeading eyebrow="DOCUMENT ANALYSIS" title="Recruitment verification" description="Extract notice details and compare them only with available, curated public reference records." />
+  return <><PageHeading eyebrow="DOCUMENT ANALYSIS" title="Recruitment verification" description="Extract notice details and compare them only with human-approved public reference versions." />
     <div className="grid items-start gap-5 xl:grid-cols-[.8fr_1.2fr]">
       <Panel className="p-5 sm:p-6"><form onSubmit={submit}>
         <div className="mb-5"><p className="text-sm font-medium text-white">Upload notification PDF</p><p className="mt-1 text-xs leading-5 text-slate-500">PDF only · Up to 10 MB · Maximum 100 pages</p></div>
@@ -111,7 +135,7 @@ function Recruitment() {
         {file && <div className="mt-3 flex items-center justify-between rounded-lg border border-white/[0.07] px-3 py-2 text-xs text-slate-400"><FileName>{file.name}</FileName><span>{(file.size / 1024 / 1024).toFixed(2)} MB</span></div>}
         {error && <div className="mt-4"><ErrorMessage>{error}</ErrorMessage></div>}
         <button disabled={!file || busy} className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 py-3 text-xs font-semibold text-[#06131c] transition hover:bg-[#7ce8f4] disabled:cursor-not-allowed disabled:opacity-45">{busy ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-900/20 border-t-slate-900" />Analyzing document…</> : <><FileCheck2 size={15} />Extract & compare evidence</>}</button>
-        <p className="mt-4 text-[10px] leading-5 text-slate-600">Only PDFs are accepted. Content is not fetched from links in the document. Analysis requires a locally curated reference catalog.</p>
+        <p className="mt-4 text-[10px] leading-5 text-slate-600">Only PDFs are accepted. Embedded links are not fetched. Pending or unreviewed sources are never used as verification evidence.</p>
       </form></Panel>
       <div>
         {report ? <ReportResult report={report} /> : busy ? <Panel><Loading label="Extracting PDF text and checking available references…" /></Panel> : <Panel><EmptyState icon={Fingerprint} title="Your evidence report appears here" detail="The result will list extracted details, citations, mismatches and evidence gaps after the upload is analyzed." /></Panel>}
@@ -127,11 +151,16 @@ function ReportResult({ report }: { report: VerificationReport }) {
     ["Notification number", report.extracted.notification_number],
   ] as const;
   return <div className="space-y-4">
-    <Panel className="p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow mb-2">VERIFICATION RESULT</p><p className="text-sm font-medium text-white">{report.filename}</p></div><StatusBadge verdict={report.verdict} /></div>
-      <p className="mt-3 text-xs leading-5 text-slate-400">{report.disclaimer}</p>
+    <Panel className="p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow mb-2">VERIFICATION RESULT</p><p className="text-sm font-medium text-white">{report.filename}</p></div><div className="flex flex-wrap items-center gap-3"><DownloadLink href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(report, null, 2))}`} filename={`vajra-report-${report.id}.json`}>Download report</DownloadLink><StatusBadge verdict={report.verdict} /></div></div>
+      <p className="mt-3 text-xs leading-5 text-slate-300">{report.explanation}</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500">{report.disclaimer}</p>
       <div className="mt-4 grid gap-2 sm:grid-cols-3">{details.map(([label, value]) => <div key={label} className="rounded-lg bg-white/[0.025] p-3"><p className="text-[10px] uppercase tracking-wider text-slate-600">{label}</p><p className="mt-1 break-words text-xs text-slate-300">{value || "Not extracted"}</p></div>)}</div>
-      <div className="mt-4 flex flex-wrap gap-3 text-[10px] text-slate-500"><span>{report.metadata.pages_analyzed} page(s)</span><span>·</span><span>{report.metadata.ocr_used ? "OCR used" : "Text layer extracted"}</span><span>·</span><span>{report.metadata.matched_reference_count} reference match(es)</span></div>
+      <div className="mt-4 flex flex-wrap gap-3 text-[10px] text-slate-500"><span>{report.metadata.pages_analyzed} page(s)</span><span>·</span><span>{report.metadata.ocr_used ? "OCR used" : "Text layer extracted"}</span><span>·</span><span>{report.metadata.matched_reference_count} approved reference match(es)</span><span>·</span><span>Retrieval: {report.metadata.retrieval_method ?? "legacy report"}</span><span>·</span><span>NLI: {report.metadata.nli_model_status ?? "not reported"}</span></div>
     </Panel>
+    {report.extraction_confidence && <Panel className="p-5 sm:p-6"><p className="text-sm font-medium text-white">Extraction coverage</p><p className="mt-1 text-xs text-slate-500">Rule and NER scores are not calibrated probabilities; the platform does not invent confidence percentages.</p>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(report.extraction_confidence).map(([field, detail]) => <div key={field} className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.02] px-3 py-2"><span className="text-xs text-slate-300">{field.replaceAll("_", " ")}</span><span className={`text-[10px] ${detail.status === "extracted" ? "text-mint" : "text-amber-200"}`}>{detail.status === "extracted" ? "Detected · uncalibrated" : "Missing"}</span></div>)}</div>
+      {!!report.named_entities?.length && <div className="mt-4 border-t border-white/[0.06] pt-3"><p className="text-[10px] uppercase tracking-wider text-slate-500">NER suggestions · not used for verdict</p><div className="mt-2 flex flex-wrap gap-2">{report.named_entities.map((entity, index) => <span key={`${entity.text}-${index}`} className="rounded-full border border-white/[0.08] px-2.5 py-1 text-[10px] text-slate-400">{entity.entity}: {entity.text} · raw {entity.score.toFixed(2)}</span>)}</div></div>}
+    </Panel>}
     <Panel className="p-5 sm:p-6"><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-medium text-white">Field-by-field evidence</p><StatusLegend /></div>
       {report.evidence.length ? <div className="space-y-3">{report.evidence.map((item, index) => <EvidenceCard key={`${item.field}-${index}`} item={item} />)}</div> : <div className="rounded-xl border border-amber-200/15 bg-amber-100/[0.025] p-4"><p className="text-xs font-medium text-amber-100">Insufficient Evidence</p><p className="mt-1 text-xs leading-5 text-slate-400">No matching record was found in the local reference catalog. This is not a confirmation or a rejection of the notice.</p></div>}
       {report.references_consulted.length > 0 && <p className="mt-4 text-[10px] text-slate-500">Catalog records consulted: {report.references_consulted.map((item) => item.title).join(", ")}</p>}
@@ -160,13 +189,13 @@ function ReportDetail() {
 
 function About() {
   const cards = [
-    { icon: FileCheck2, title: "Current scope", text: "Phase 1 handles text-based recruitment PDFs, basic labeled-field extraction, a curated local reference catalog and auditable field-by-field comparison." },
-    { icon: ShieldCheck, title: "Evidence policy", text: "A positive result requires a catalog identity match and exact coverage for every extracted field. Conflicts are cited; missing records or fields stay insufficient." },
-    { icon: Globe2, title: "Privacy & safety", text: "Uploaded PDFs are processed by your backend and are not retained as files. Embedded links are displayed as text only and never fetched." },
+    { icon: FileCheck2, title: "Reference governance", text: "Reference uploads begin pending. Only human-approved, versioned public documents are searchable and eligible as verification evidence." },
+    { icon: ShieldCheck, title: "Evidence policy", text: "Exact field conflicts are explicit; NLI cannot override direct field comparisons. Semantic similarity ranks passages but never proves authenticity." },
+    { icon: Globe2, title: "Privacy & safety", text: "Recruitment uploads are processed in memory and not retained as files. Reference URLs are checked for HTTPS/private hosts but never fetched." },
   ];
   return <><PageHeading eyebrow="PLATFORM NOTES" title="About VAJRA-NET AI" description="A research foundation for trustworthy, evidence-based verification of publicly available recruitment information." />
     <div className="grid gap-4 lg:grid-cols-3">{cards.map(({ icon: Icon, title, text }) => <Panel key={title} className="p-5"><span className="grid h-9 w-9 place-items-center rounded-lg border border-cyan/15 bg-cyan/[0.06] text-cyan"><Icon size={17} /></span><h2 className="mt-4 text-sm font-medium text-white">{title}</h2><p className="mt-2 text-xs leading-6 text-slate-400">{text}</p></Panel>)}</div>
-    <Panel className="mt-5 p-5 sm:p-6"><p className="text-sm font-medium text-white">Current limitations</p><ul className="mt-4 space-y-3 text-xs leading-5 text-slate-400">{["The reference catalog is deliberately empty; no government notice or source has been bundled or independently claimed as verified.", "Field extraction uses conservative text labels and may miss scanned pages, tables, unusual layouts or unlabeled details.", "The outcome describes comparison against the configured catalog, not a legal determination, live website assessment or proof of authenticity.", "Website risk analysis, defence news verification, semantic retrieval and generative explanations are future research modules and are not enabled in this phase."].map((item) => <li key={item} className="flex gap-2"><span className="text-mint">—</span>{item}</li>)}</ul></Panel>
+    <Panel className="mt-5 p-5 sm:p-6"><p className="text-sm font-medium text-white">Model and deployment status</p><ul className="mt-4 space-y-3 text-xs leading-5 text-slate-400">{["Sentence Transformers, NER, and pretrained NLI weights are optional and load only from the local model cache. Their absence is shown as unavailable; no model accuracy is claimed.", "Without embedding weights, a hashed lexical vector fallback ranks passages but is not contextual semantic retrieval. Without NLI weights, unresolved claims stay insufficient.", "Extraction uses conservative labels and may miss scanned pages, tables, unusual layouts, or unlabeled details. OCR requires a local Tesseract executable.", "Source URL checks block obvious local/private destinations but do not validate official-domain ownership. Curator review and source verification remain human responsibilities.", "This project is independent and is not affiliated with or endorsed by the Indian Armed Forces or any defence authority."].map((item) => <li key={item} className="flex gap-2"><span className="text-mint">—</span>{item}</li>)}</ul></Panel>
     <Panel className="mt-5 p-5"><p className="text-xs font-medium text-slate-200">Need a step-by-step method?</p><p className="mt-1 text-xs text-slate-500">See the repository README and documentation for setup, API contract, data model, methodology and evaluation plan.</p></Panel>
   </>;
 }
@@ -187,6 +216,7 @@ export default function App() {
     <Route path="/" element={<Landing />} />
     <Route path="/dashboard" element={<AppShell><Dashboard /></AppShell>} />
     <Route path="/recruitment" element={<AppShell><Recruitment /></AppShell>} />
+    <Route path="/references" element={<AppShell><ReferenceReview /></AppShell>} />
     <Route path="/reports" element={<AppShell><Reports /></AppShell>} />
     <Route path="/reports/:id" element={<AppShell><ReportDetail /></AppShell>} />
     <Route path="/about" element={<AppShell><About /></AppShell>} />

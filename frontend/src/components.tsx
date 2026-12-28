@@ -6,11 +6,13 @@ import {
 import { Link, NavLink } from "react-router-dom";
 import type { ReactNode } from "react";
 import { useState } from "react";
+import { api } from "./api";
 import type { EvidenceItem, Verdict } from "./types";
 
 const navigation = [
   { to: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { to: "/recruitment", label: "Recruitment check", icon: FileCheck2 },
+  { to: "/references", label: "Reference review", icon: ShieldCheck },
   { to: "/reports", label: "Reports history", icon: Activity },
   { to: "/about", label: "About platform", icon: CircleHelp },
 ];
@@ -125,6 +127,31 @@ export function EvidenceCard({ item }: { item: EvidenceItem }) {
       <div className="rounded-lg bg-black/15 p-3"><span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-600">Reference record</span><span className="break-words text-slate-300">{item.reference_values.join(" · ") || "No comparable reference"}</span></div>
     </div>
     {item.citation && <a className="mt-3 inline-flex items-center gap-1.5 text-xs text-cyan hover:text-white" href={item.citation.source_url} target="_blank" rel="noreferrer"><Link2 size={13} />{item.citation.authority} · {item.citation.title}<ArrowRight size={12} /></a>}
+    {item.nli_assessment && <p className="mt-2 text-[10px] text-slate-500">
+      NLI: {item.nli_assessment.method === "pretrained_nli"
+        ? `${item.nli_assessment.label} · raw model score ${item.nli_assessment.confidence?.toFixed(3)} (not calibrated)`
+        : item.nli_assessment.method === "inference_error"
+          ? `inference failed (${item.nli_assessment.error_type ?? "unknown error"}); result remains insufficient`
+          : item.nli_assessment.method === "unavailable"
+            ? "model unavailable; no NLI decision"
+            : "not run; deterministic field comparison used"}
+      {item.retrieval_similarity !== null && item.retrieval_similarity !== undefined && ` · retrieval rank score ${item.retrieval_similarity.toFixed(3)} (not proof)`}
+    </p>}
+    {item.citation?.snippet && <details className="mt-3 rounded-lg border border-white/[0.06] bg-black/10 p-3">
+      <summary className="cursor-pointer text-xs text-slate-300">View cited passage · page {item.citation.page_number ?? "—"}</summary>
+      <blockquote className="mt-3 whitespace-pre-wrap border-l border-cyan/30 pl-3 text-xs leading-5 text-slate-400">{item.citation.snippet}</blockquote>
+      {item.citation.document_url && item.citation.reference_version_id && <div className="mt-3">
+        <p className="mb-2 text-[10px] text-slate-500">Human-reviewed reference PDF · SHA-256 {item.citation.document_sha256}</p>
+        <iframe
+          title={`Approved source document, page ${item.citation.page_number ?? 1}`}
+          src={api.sourceDocumentUrl(item.citation.reference_version_id)}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          sandbox=""
+          className="h-72 w-full rounded-lg border border-white/10 bg-white"
+        />
+      </div>}
+    </details>}
   </div>;
 }
 
@@ -164,8 +191,8 @@ export function FileName({ children }: { children: ReactNode }) {
   return <span className="inline-flex min-w-0 items-center gap-2 truncate"><FileText size={14} className="shrink-0 text-cyan" />{children}</span>;
 }
 
-export function DownloadLink({ href, children }: { href: string; children: ReactNode }) {
-  return <a download href={href} className="inline-flex items-center gap-2 text-xs text-slate-400 hover:text-cyan"><ArrowDownToLine size={14} />{children}</a>;
+export function DownloadLink({ href, children, filename }: { href: string; children: ReactNode; filename?: string }) {
+  return <a download={filename ?? true} href={href} className="inline-flex items-center gap-2 text-xs text-slate-400 hover:text-cyan"><ArrowDownToLine size={14} />{children}</a>;
 }
 
 export { ShieldCheck, Activity };

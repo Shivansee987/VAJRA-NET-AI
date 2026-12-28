@@ -1,47 +1,54 @@
-# AI/ML methodology, evaluation, and future work
+# AI/ML and verification methodology
 
-## Implemented Phase 1 method
+## Evidence constraints
 
-Phase 1 uses deterministic document parsing and explicit evidence matching. It intentionally does not claim an AI model has verified a real-world notice.
+The project is an independent educational tool and does not claim affiliation with or endorsement by the Indian Armed Forces or a defence authority. It uses public documents only. No official notices are included in the repository. Curators must check source provenance and public accessibility before approval; automated checks do not establish that a domain is official.
 
-1. **Input checks:** declared PDF MIME type and extension, PDF file signature, byte cap, page count cap, encryption rejection, and page-dimension bound.
-2. **Text extraction:** PyMuPDF text layer extraction. OCR through Tesseract/Pillow is attempted only when the document text layer is effectively empty and the executable is installed.
-3. **Information extraction:** conservative labeled-line patterns recognize organization, recruitment title, notification number, labeled dates, and eligibility; HTTPS URLs with application/recruitment-like paths or query strings are listed as possible application links.
-4. **Record association:** exact normalized notice number is preferred. If no number record is found, the parser requires exact normalized organization and recruitment title to associate a candidate catalog record.
-5. **Field comparison:** exact normalized string matching after case, punctuation, and whitespace normalization. No fuzzy score is presented as proof. Any matched-field conflict is a discrepancy; any missing catalog coverage prevents an overall supported outcome.
-6. **Outcome:** a supported outcome requires a candidate reference and evidence for every extracted field. A discrepancy requires a compared value that differs. Otherwise, including an empty catalog/no candidate, the result is insufficient evidence.
-7. **Trace:** the report stores extracted values, per-field submitted/reference values, source citation metadata, OCR/page metadata, and the final outcome.
+## Extraction
 
-The parser may miss unlabelled text, tables, alternative date wording, or fields embedded in images. A `Supported by Official Evidence` result only describes the extracted fields matched against the currently curated catalog. It is not a comprehensive document-authenticity guarantee.
+1. Validate PDF type/signature, byte/page limits, encryption, and page dimensions.
+2. Extract text/page spans through PyMuPDF. If there is no useful text layer, optionally invoke local Tesseract OCR.
+3. Use explicit-label rule patterns for organization, title, notification number, publication date, application dates, eligibility, age, education, and HTTPS apply/recruitment links.
+4. Optionally run token-classification NER (`dslim/bert-base-NER`) as a suggestion source. NER token scores are uncalibrated and are not independently used for verification decisions.
+5. Return missing fields explicitly. Rule extraction exposes `score: null` and an uncalibrated method; it does not invent confidence probabilities.
 
-## Catalog review protocol
+This baseline can miss tables, alternate phrasing, multi-column layouts, and unlabelled statements. OCR availability requires an OS-level Tesseract installation.
 
-The local catalog begins empty. A curator should retrieve public material through a separately approved workflow, confirm issuing authority and URL independently, transcribe relevant fields with source page/section notes when available, record the review date, and review changes before deployment. The runtime verifies JSON shape and HTTPS syntax only; it does not prove that the site is official, that the data is current, or that a transcribed value is accurate.
+## Reference governance
 
-## Evaluation plan
+New source PDFs are hashed and stored as `pending`. Curators supply/confirm metadata, independently review the issuing authority and public source, and attest through an authenticated approval request. Only approved versions receive chunks/vectors and enter search. A revision is pending until approved; approval supersedes the older approved version. Duplicate hashes and duplicate source URL/notification-number pairs are rejected.
 
-No real-world performance figures are asserted. Build a consented, versioned test set with document-level source provenance and expert-reviewed field annotations. Keep a separate holdout set and report sample sizes with all metrics.
+The source URL validator enforces HTTPS and rejects obvious local/private destinations. It intentionally performs no DNS lookup or HTTP request. This prevents SSRF through URL retrieval but means official-domain validation is a manual task.
 
-| Area | Suggested metric | Measurement |
-|---|---|---|
-| Text extraction | Character/word error rate | Compare extracted PDF/OCR text against human transcription |
-| Field extraction | Precision, recall, F1 per field | Compare each detected value with expert-labeled spans |
-| Record association | Top-1 accuracy and false association rate | Measure whether a notice maps to the correct curated reference |
-| Claim comparison | Precision, recall, F1 per outcome | Expert adjudication of supported/discrepancy/insufficient on held-out documents |
-| Evidence traceability | Citation completeness | Fraction of supported/discrepant fields with a valid source citation |
-| Robustness | Invalid-input rejection rate | Test corrupted, encrypted, oversized, and adversarially malformed PDFs |
-| Operations | Latency and memory by size/page count | Repeat measurements on disclosed hardware and representative documents |
+## Semantic retrieval
 
-Record OCR engine/version, parser/catalog version, annotation guidelines, disagreement handling, split methodology, and confidence intervals. Do not tune a threshold on the holdout set or treat a high aggregate score as proof that any individual public notice is genuine.
+- Split each approved document into overlapping page-aware text chunks with source-page provenance.
+- If cached Sentence Transformers (`sentence-transformers/all-MiniLM-L6-v2`) is available, generate normalized 384-dimensional embeddings.
+- PostgreSQL stores embeddings in `pgvector` and orders by cosine distance using `<=>` and an HNSW index.
+- SQLite stores vectors as JSON and computes cosine similarity locally.
+- If pretrained embedding dependencies or weights are missing, use a stable hashed word/phrase n-gram vector as a **lexical fallback**. It is not contextual semantics; the API/dashboard labels it explicitly.
+- Return passage content, source URL, reference version, document SHA-256, page and similarity rank. Similarity is candidate ranking only, never authenticity evidence.
 
-## Future scope (not implemented)
+Search queries join only approved reference versions. User-uploaded notices and pending reference documents are not indexed for official search.
 
-- Curated and versioned public source ingestion with human approval and revocation.
-- PDF table/layout-aware parsing, OCR language packs, and extraction review/correction UI.
-- Recruitment entity models trained and evaluated on authorized, annotated public documents.
-- Semantic retrieval using Sentence Transformers and PostgreSQL `pgvector`, with chunk-level citations.
-- Optional natural-language inference as a triage signal, calibrated and evaluated against human-reviewed examples; it must not replace explicit source evidence.
-- Website-risk analysis with defensive URL feature extraction; any DNS/network enrichment must use an SSRF-safe egress design.
-- Defence-news claim decomposition and cited public evidence retrieval.
-- Authentication, role-based curator access, audit log, data retention/export controls, rate limiting, deployment telemetry, and accessibility testing.
-- An explanation assistant restricted to retrieved citations and explicit uncertainty; no unsupported generation.
+## NLI and outcome policy
+
+When local Transformers weights for `cross-encoder/nli-deberta-v3-small` are available, pair a retrieved source passage (premise) with a rule-extracted claim (hypothesis), map model label metadata to supported/contradicted/neutral, and apply a configurable provisional score cutoff. Scores are raw model outputs, **not calibrated probabilities**. The report states whether pretrained NLI ran.
+
+If weights are unavailable, unresolved claims stay insufficient. Direct exact normalized comparisons against curator-reviewed structured fields can still identify matches or conflicts. NLI cannot override an exact metadata conflict. Disagreement across approved records remains insufficient. A positive overall outcome requires an identity match and coverage for every extracted field; extracted-only coverage is not comprehensive document authentication.
+
+## Explanation generation (RAG)
+
+The app does not call an LLM. It retrieves passages from approved references, compares structured fields/NLI outputs, and composes deterministic explanation templates. Every comparison citation includes its exact approved version, source URL, PDF hash, page and excerpt. If no approved passage exists, no citation or fact is generated and the result communicates uncertainty.
+
+## Model loading and privacy
+
+AI libraries are optional in `backend/requirements-ai.txt` because PyTorch/model weights are large. `AI_MODELS_LOCAL_ONLY=true` prevents automatic checkpoint downloads during API use; `scripts.cache_models` downloads pinned snapshots into `MODEL_CACHE_DIR` (default `~/.cache/vajra-net-ai/models`) outside the repository and records each resolved revision. The CPU requirements cap Torch below 2.16 because the installed 2.16 wheel removed a JIT API required by the selected DeBERTa implementation. Review model cards/licenses and institutional policy before use. Uploaded recruitment PDFs are not persisted; curator-supplied reference PDFs are persisted in the configured database. No API key is required for model calls and no LLM key is stored.
+
+## Current validation status
+
+- **Tested:** The cached MiniLM embedder returns normalized 384-dimensional vectors; DeBERTa NLI ran real supported/contradicted/neutral examples; BERT NER returned an organization suggestion. All checkpoint revisions are recorded by the cache helper. Backend and frontend validation results are reported with the run; synthetic inference metrics are stored separately and must not be presented as real-world accuracy.
+- **Not established:** scanned-PDF OCR with a local Tesseract binary, PostgreSQL runtime/HNSW behavior, official-source ownership, calibration, or real-world accuracy.
+- **No model accuracy or real-world performance is asserted.** Synthetic fixture scores establish only measured behavior on those fixtures.
+
+See the [evaluation guide](evaluation.md) for a labeled-dataset contract and metric definitions.
