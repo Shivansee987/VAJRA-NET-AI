@@ -1,0 +1,281 @@
+import { lazy, Suspense, useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import {
+  Activity, ArrowDownToLine, ExternalLink, FileText, Globe2, Search, ShieldAlert,
+  ShieldCheck, TriangleAlert,
+} from "lucide-react";
+import { api } from "./api";
+import { EmptyState, ErrorMessage, Loading, MetricCard, PageHeading, Panel } from "./components";
+import type {
+  AnalysisHistoryRecord, AnalysisSummary, NewsVerificationReport, WebsiteRiskReport,
+} from "./types";
+
+const AnalyticsChart = lazy(() => import("./AnalyticsChart"));
+
+function RiskTone({ category }: { category: string }) {
+  const tone = category === "High Risk"
+    ? "border-rose-300/20 bg-rose-300/[0.06] text-rose-200"
+    : category === "Elevated Risk"
+      ? "border-amber-200/20 bg-amber-200/[0.05] text-amber-100"
+      : category === "Low Observed Risk"
+        ? "border-mint/20 bg-mint/[0.05] text-mint"
+        : "border-white/10 bg-white/[0.03] text-slate-300";
+  return <span className={`inline-flex rounded-full border px-3 py-1.5 text-xs font-medium ${tone}`}>{category}</span>;
+}
+
+function LocalModelBadge({ status }: { status: string }) {
+  const active = status === "loaded";
+  const unavailable = status === "unavailable";
+  const fallback = status === "lexical_fallback";
+  const notRun = status === "not_run";
+  return <span className={`rounded-full px-2.5 py-1 text-[10px] ${active ? "bg-mint/10 text-mint" : "bg-amber-100/[0.06] text-amber-200"}`}>
+    {active ? "AI Model Active" : unavailable ? "Model Unavailable" : fallback ? "Fallback Mode" : notRun ? "Not run for invalid URL" : "Model Not Yet Loaded"}
+  </span>;
+}
+
+function WebsiteRiskResult({ report }: { report: WebsiteRiskReport }) {
+  return <div className="space-y-4">
+    <Panel className="p-5 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><p className="eyebrow mb-2">OFFLINE URL REVIEW</p><p className="break-all text-sm font-medium text-white">{report.url_display}</p><p className="mt-1 text-xs text-slate-500">{report.domain ?? "Domain unavailable"}</p></div>
+        <RiskTone category={report.risk_category} />
+      </div>
+      <p className="mt-4 text-xs leading-5 text-slate-300">{report.explanation}</p>
+      <p className="mt-2 text-[10px] text-slate-500">Rule score: {report.risk_score ?? "unavailable"} · signals do not determine site ownership or safety.</p>
+      <a href={api.reportPdfUrl("website", report.id)} className="mt-4 inline-flex items-center gap-2 text-xs text-cyan hover:text-white"><ArrowDownToLine size={14} />Download PDF report</a>
+    </Panel>
+    <Panel className="p-5 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-medium text-white">URL classifier</p><p className="mt-1 text-xs text-slate-500">{report.classifier_status.method}</p></div><LocalModelBadge status={report.classifier.status} /></div>
+      {report.classifier.status === "loaded" ? <div className="mt-4 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs text-slate-300">
+        Prediction: <span className="font-medium text-white">{report.classifier.prediction}</span>
+        {report.classifier.score !== null && <span> · Raw model score {report.classifier.score.toFixed(3)} (not calibrated confidence)</span>}
+      </div> : <p className="mt-4 text-xs leading-5 text-slate-400">{report.classifier_status.reason ?? "The local classifier artifact could not be loaded. Explainable URL rules remain active."}</p>}
+      {report.classifier_status.dataset_source && <a className="mt-3 inline-flex items-center gap-1.5 text-[10px] text-cyan hover:text-white" href={report.classifier_status.dataset_source} target="_blank" rel="noreferrer">Dataset provenance <ExternalLink size={11} /></a>}
+      <p className="mt-3 text-[10px] leading-5 text-slate-600">The model was trained on a general public URL dataset, not specifically on defence recruitment domains. It may not generalize to this context.</p>
+    </Panel>
+    <Panel className="p-5 sm:p-6">
+      <p className="text-sm font-medium text-white">Observed indicators</p>
+      {report.indicators.length ? <div className="mt-4 space-y-2">{report.indicators.map((item, index) => <div key={`${item.code}-${index}`} className="flex gap-3 rounded-lg border border-white/[0.055] bg-white/[0.015] p-3"><TriangleAlert size={15} className={item.risk_points ? "mt-0.5 shrink-0 text-amber-200" : "mt-0.5 shrink-0 text-cyan"} /><div className="min-w-0"><div className="flex flex-wrap justify-between gap-2"><p className="text-xs font-medium text-slate-200">{item.label}</p><span className="text-[10px] text-slate-500">{item.risk_points} rule points</span></div><p className="mt-1 text-xs leading-5 text-slate-500">{item.detail}</p></div></div>)}</div> : <p className="mt-3 text-xs text-slate-500">No configured indicators were observed.</p>}
+      {Object.keys(report.features).length > 0 && <details className="mt-4 rounded-lg border border-white/[0.06] bg-black/10 p-3"><summary className="cursor-pointer text-xs text-slate-300">View extracted URL features</summary><dl className="mt-3 grid gap-2 sm:grid-cols-2">{Object.entries(report.features).map(([name, value]) => <div key={name} className="flex justify-between gap-3 text-[10px]"><dt className="text-slate-500">{name.replaceAll("_", " ")}</dt><dd className="text-slate-300">{value}</dd></div>)}</dl></details>}
+      <ul className="mt-4 space-y-2 border-t border-white/[0.06] pt-4">{report.recommendations.map((item) => <li key={item} className="flex gap-2 text-xs leading-5 text-slate-400"><ShieldCheck size={14} className="mt-0.5 shrink-0 text-mint" />{item}</li>)}</ul>
+      <p className="mt-4 text-[10px] leading-5 text-slate-600">{report.disclaimer}</p>
+    </Panel>
+  </div>;
+}
+
+export function WebsiteRiskPage() {
+  const [url, setUrl] = useState("");
+  const [report, setReport] = useState<WebsiteRiskReport | null>(null);
+  const [recent, setRecent] = useState<Array<Pick<WebsiteRiskReport, "id" | "created_at" | "url_display" | "domain" | "risk_category" | "risk_score">> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.websiteRiskReports().then(setRecent).catch((reason: Error) => setError(reason.message));
+  }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true); setError(""); setReport(null);
+    try {
+      const result = await api.analyzeWebsite(url);
+      setReport(result);
+      setRecent(await api.websiteRiskReports());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not analyze the submitted URL.");
+    } finally { setBusy(false); }
+  }
+
+  return <><PageHeading eyebrow="OFFLINE URL ANALYSIS" title="Website risk analysis" description="Review URL structure and explainable phishing indicators without visiting the submitted website or making DNS/network requests." />
+    <div className="grid items-start gap-5 xl:grid-cols-[.8fr_1.2fr]">
+      <div className="space-y-4">
+        <Panel className="p-5 sm:p-6"><form onSubmit={submit}>
+          <label htmlFor="risk-url" className="text-sm font-medium text-white">Website URL</label>
+          <p className="mt-1 text-xs leading-5 text-slate-500">Enter an HTTP or HTTPS URL. The analysis is local and does not open or fetch it.</p>
+          <input id="risk-url" required maxLength={2048} type="text" inputMode="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.org/recruitment" className="mt-4 w-full rounded-lg border border-white/10 bg-[#07111c] px-3 py-3 text-sm text-slate-200 placeholder:text-slate-600 focus:border-cyan/40 focus:outline-none" />
+          {error && <div className="mt-4"><ErrorMessage>{error}</ErrorMessage></div>}
+          <button disabled={!url.trim() || busy} className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 py-3 text-xs font-semibold text-ink transition hover:bg-[#7ce8f4] disabled:cursor-not-allowed disabled:opacity-45">{busy ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-900/20 border-t-slate-900" />Analyzing locally…</> : <><Globe2 size={15} />Analyze URL features</>}</button>
+        </form></Panel>
+        <Panel className="p-4"><p className="text-xs leading-5 text-slate-500">A low observed risk is not a safety finding. URL patterns cannot prove domain ownership, website content, or official affiliation.</p></Panel>
+        {recent && <Panel className="p-5"><p className="text-sm font-medium text-white">Recent URL checks</p>{recent.length ? <div className="mt-3 divide-y divide-white/[0.06]">{recent.slice(0, 5).map((item) => <div key={item.id} className="flex items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="truncate text-xs text-slate-300">{item.url_display}</p><p className="mt-1 text-[10px] text-slate-600">{new Date(item.created_at).toLocaleString()}</p></div><RiskTone category={item.risk_category} /></div>)}</div> : <p className="mt-3 text-xs text-slate-500">No saved URL analyses yet.</p>}</Panel>}
+      </div>
+      <div>{report ? <WebsiteRiskResult report={report} /> : busy ? <Panel><Loading label="Extracting URL features; no website request is made…" /></Panel> : <Panel><EmptyState icon={ShieldAlert} title="Your URL report appears here" detail="The result separates rule indicators from the optional machine-learning classifier and includes safety caveats." /></Panel>}</div>
+    </div>
+  </>;
+}
+
+function NewsResult({
+  report,
+  reviewRequests,
+  requestingReview,
+  onRequestReview,
+}: {
+  report: NewsVerificationReport;
+  reviewRequests: Record<number, string>;
+  requestingReview: number | null;
+  onRequestReview: (claimIndex: number) => void;
+}) {
+  const style = report.verdict === "Supported by Evidence" ? "text-mint border-mint/15"
+    : report.verdict === "Contradicted by Evidence" ? "text-rose-200 border-rose-300/20" : "text-amber-100 border-amber-200/20";
+  return <div className="space-y-4">
+    <Panel className="p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow mb-2">EVIDENCE ASSESSMENT</p><p className="text-sm font-medium text-white">Submitted claim analysis</p></div><span className={`rounded-full border bg-white/[0.02] px-3 py-1.5 text-xs ${style}`}>{report.verdict}</span></div>
+      <p className="mt-4 text-xs leading-5 text-slate-300">{report.explanation}</p><p className="mt-2 text-[10px] leading-5 text-slate-500">{report.evidence_policy}</p>
+      <p className="mt-2 text-[10px] text-slate-600">Analyzed {new Date(report.analyzed_at).toLocaleString()} · Evidence dates do not prove truth.</p>
+      <a href={api.reportPdfUrl("news", report.id)} className="mt-4 inline-flex items-center gap-2 text-xs text-cyan hover:text-white"><ArrowDownToLine size={14} />Download cited PDF report</a>
+    </Panel>
+    <Panel className="p-5 sm:p-6"><div className="flex flex-wrap gap-4 text-[10px] text-slate-400"><span>NER: {report.entity_model_status.status}</span><span>NLI: {report.nli_model_status.status}</span><span>Semantic retrieval: {report.claims[0]?.retrieval_status.status ?? "not reported"}</span></div>
+      {report.named_entities.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{report.named_entities.map((item, index) => <span key={`${item.text}-${index}`} className="rounded-full border border-white/[0.07] px-2.5 py-1 text-[10px] text-slate-400">{item.entity}: {item.text} · raw {item.score.toFixed(2)}</span>)}</div>}
+      <p className="mt-2 text-[10px] text-slate-600">Named entities are model suggestions, not evidence or verdict inputs.</p>
+    </Panel>
+    {report.claims.map((claim, index) => <Panel key={`${index}-${claim.claim}`} className="p-5 sm:p-6">
+      <p className="text-xs leading-5 text-slate-200">{claim.claim}</p>
+      <p className="mt-2 text-[10px] text-slate-500">Claim assessment: <span className="text-slate-300">{claim.verdict.replaceAll("_", " ")}</span> · {claim.explanation}</p>
+      {claim.temporal_context && <p className="mt-2 text-[10px] leading-4 text-slate-600">{claim.temporal_context.note}{claim.temporal_context.explicit_year_mentions.length > 0 && ` Year references: ${claim.temporal_context.explicit_year_mentions.join(", ")}.`}</p>}
+      {claim.evidence.length ? <div className="mt-4 space-y-3">{claim.evidence.map((item, evidenceIndex) => <div key={`${item.citation?.chunk_id ?? evidenceIndex}`} className="rounded-lg border border-white/[0.06] bg-white/[0.015] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-[10px] uppercase tracking-wider text-slate-500">NLI: {item.assessment.label} · {item.assessment.method}</span><span className="text-[10px] text-slate-500">retrieval rank {item.similarity.toFixed(3)} (not proof){item.assessment.confidence !== null && ` · raw score ${item.assessment.confidence.toFixed(3)} (uncalibrated)`}</span></div>
+        {item.citation && <><p className="mt-2 text-xs text-slate-300">{item.citation.authority} · {item.citation.title}{item.citation.page_number ? ` · page ${item.citation.page_number}` : ""}</p><p className="mt-1 text-[10px] text-slate-500">{item.citation.source_type?.replaceAll("_", " ") ?? "approved reference"} · published {item.citation.published_at ? new Date(item.citation.published_at).toLocaleString() : "date unavailable"} · retrieved/reviewed {item.citation.retrieved_at ? new Date(item.citation.retrieved_at).toLocaleString() : "date unavailable"}{item.citation.correction_status && ` · corrections: ${item.citation.correction_status.replaceAll("_", " ")}`}</p>{item.citation.content_sha256 && <p className="mt-1 break-all text-[9px] text-slate-600">Content SHA-256 · {item.citation.content_sha256}</p>}<blockquote className="mt-2 border-l border-cyan/25 pl-3 text-xs leading-5 text-slate-400">{item.citation.snippet}</blockquote><a href={item.citation.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1.5 text-[10px] text-cyan hover:text-white">View cited source <ExternalLink size={11} /></a></>}
+      </div>)}</div> : <div className="mt-4 rounded-lg border border-amber-200/10 bg-amber-100/[0.025] p-3 text-xs leading-5 text-amber-100">No approved evidence was retrieved. The system cannot classify missing evidence as proof that the claim is false.</div>}
+      <button type="button" disabled={Boolean(reviewRequests[index]) || requestingReview === index} onClick={() => onRequestReview(index)} className="mt-4 rounded-lg border border-cyan/20 px-3 py-2 text-[10px] text-cyan hover:bg-cyan/[0.06] disabled:opacity-50">{requestingReview === index ? "Requesting…" : reviewRequests[index] ? "Human review requested" : "Request human review"}</button>
+    </Panel>)}
+    <p className="px-1 text-[10px] leading-5 text-slate-600">{report.disclaimer}</p>
+  </div>;
+}
+
+export function NewsVerificationPage() {
+  const [text, setText] = useState("");
+  const [report, setReport] = useState<NewsVerificationReport | null>(null);
+  const [recent, setRecent] = useState<Array<Pick<NewsVerificationReport, "id" | "created_at" | "verdict"> & { preview: string }> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [reviewRequests, setReviewRequests] = useState<Record<number, string>>({});
+  const [requestingReview, setRequestingReview] = useState<number | null>(null);
+  useEffect(() => { api.newsReports().then(setRecent).catch((reason: Error) => setError(reason.message)); }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(""); setReport(null); setReviewRequests({});
+    try {
+      const result = await api.verifyNews(text);
+      setReport(result);
+      setRecent(await api.newsReports());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not verify the submitted text.");
+    } finally { setBusy(false); }
+  }
+
+  async function requestHumanReview(claimIndex: number) {
+    if (!report) return;
+    setError(""); setRequestingReview(claimIndex);
+    try {
+      await api.requestNewsReview(report.id, claimIndex);
+      setReviewRequests((previous) => ({ ...previous, [claimIndex]: "pending" }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not request human review.");
+    } finally { setRequestingReview(null); }
+  }
+
+  return <><PageHeading eyebrow="PUBLIC CLAIM REVIEW" title="Defence news verification" description="Compare a claim or supplied article text against approved public evidence with source provenance and publication dates. No source is invented, and missing evidence never becomes a false verdict." action={<a href="/news-review" className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300 hover:text-cyan">Source & claim review</a>} />
+    <div className="grid items-start gap-5 xl:grid-cols-[.8fr_1.2fr]">
+      <div className="space-y-4">
+        <Panel className="p-5 sm:p-6"><form onSubmit={submit}><label htmlFor="news-claim" className="text-sm font-medium text-white">Claim, headline, or paragraph</label><p className="mt-1 text-xs leading-5 text-slate-500">Up to 10,000 characters; long input is split into at most 10 sentence-level assessments.</p>
+          <textarea id="news-claim" required minLength={3} maxLength={10000} value={text} onChange={(event) => setText(event.target.value)} rows={9} placeholder="Paste a public claim for evidence review…" className="mt-4 w-full resize-y rounded-lg border border-white/10 bg-[#07111c] px-3 py-3 text-sm leading-6 text-slate-200 placeholder:text-slate-600 focus:border-cyan/40 focus:outline-none" />
+          {error && <div className="mt-4"><ErrorMessage>{error}</ErrorMessage></div>}
+          <button disabled={text.trim().length < 3 || busy} className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 py-3 text-xs font-semibold text-ink transition hover:bg-[#7ce8f4] disabled:cursor-not-allowed disabled:opacity-45">{busy ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-900/20 border-t-slate-900" />Retrieving approved evidence…</> : <><Activity size={15} />Analyze claims</>}</button>
+        </form></Panel>
+        {recent && <Panel className="p-5"><p className="text-sm font-medium text-white">Recent claim checks</p>{recent.length ? <div className="mt-3 divide-y divide-white/[0.06]">{recent.slice(0, 5).map((item) => <div key={item.id} className="py-3"><p className="line-clamp-2 text-xs text-slate-300">{item.preview}</p><p className="mt-1 text-[10px] text-slate-500">{item.verdict} · {new Date(item.created_at).toLocaleDateString()}</p></div>)}</div> : <p className="mt-3 text-xs text-slate-500">No saved claim analyses yet.</p>}</Panel>}
+      </div>
+      <div>{report ? <NewsResult report={report} reviewRequests={reviewRequests} requestingReview={requestingReview} onRequestReview={requestHumanReview} /> : busy ? <Panel><Loading label="Searching approved reference passages and assessing claims…" /></Panel> : <Panel><EmptyState icon={FileText} title="Your evidence assessment appears here" detail="Citations identify reviewed sources; model outputs and similarity ranks are labeled and do not authenticate a claim." /></Panel>}</div>
+    </div>
+  </>;
+}
+
+function ModelStatusPanel({ summary }: { summary: AnalysisSummary }) {
+  const items = [
+    ["URL classifier", summary.models.url_classifier.status, summary.models.url_classifier.method],
+    ["Natural language inference", summary.models.nli.status, summary.models.nli.model],
+    ["Named entities", summary.models.ner.status, summary.models.ner.model],
+  ];
+  return <Panel className="p-5 sm:p-6"><p className="text-sm font-medium text-white">Model availability</p><div className="mt-4 grid gap-3 sm:grid-cols-3">{items.map(([name, status, detail]) => <div key={name} className="rounded-lg border border-white/[0.06] bg-white/[0.015] p-3"><div className="flex items-center justify-between gap-2"><p className="text-xs text-slate-200">{name}</p><LocalModelBadge status={status} /></div><p className="mt-2 break-words text-[10px] leading-4 text-slate-500">{detail}</p></div>)}</div><p className="mt-3 text-[10px] text-slate-600">Model states are read from the running backend; these counters contain no simulated data.</p></Panel>;
+}
+
+export function AnalyticsPage() {
+  const [summary, setSummary] = useState<AnalysisSummary | null>(null);
+  const [history, setHistory] = useState<AnalysisHistoryRecord[] | null>(null);
+  const [error, setError] = useState("");
+  const [kind, setKind] = useState("all");
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    api.analyticsSummary().then(setSummary).catch((reason: Error) => setError(reason.message));
+  }, []);
+  useEffect(() => {
+    setHistory(null);
+    api.analysisHistory({ kind, status, search }).then(setHistory).catch((reason: Error) => setError(reason.message));
+  }, [kind, status, search]);
+
+  const chartData = summary ? [
+    { name: "Recruitment", value: summary.recruitment.total, fill: "#58d7ea" },
+    { name: "Website risk", value: summary.website_risk.total, fill: "#8ce0b5" },
+    { name: "News claims", value: summary.news_verification.total, fill: "#f4cd76" },
+  ] : [];
+  const riskChartData = summary ? Object.entries(summary.website_risk.by_category).map(([name, value]) => ({
+    name,
+    value,
+    fill: name === "High Risk" ? "#fb8d91"
+      : name === "Elevated Risk" ? "#f4cd76"
+        : name === "Low Observed Risk" ? "#8ce0b5" : "#82909f",
+  })) : [];
+  return <><PageHeading eyebrow="DATABASE ANALYTICS" title="Advanced analytics" description="Submission counts, distributions, and history are queried from the configured application database. No placeholder statistics are shown." />
+    {error && <ErrorMessage>{error}</ErrorMessage>}
+    {!summary ? <Panel><Loading label="Loading database aggregates…" /></Panel> : <>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <MetricCard label="Total submissions" value={String(summary.total_submissions)} note="All persisted report types" icon={Activity} />
+        <MetricCard label="Recruitment checks" value={String(summary.recruitment.total)} note="Saved PDF verification reports" icon={FileText} />
+        <MetricCard label="Website analyses" value={String(summary.website_risk.total)} note="Offline URL assessments" icon={Globe2} tone="mint" />
+        <MetricCard label="News claims" value={String(summary.news_verification.total)} note="Evidence-based claim reports" icon={ShieldAlert} />
+      </div>
+      <Panel className="mt-5 flex flex-wrap items-center justify-between gap-4 p-5">
+        <div><p className="text-sm font-medium text-white">Approved news-source coverage</p><p className="mt-1 text-xs text-slate-500">{summary.news_sources.approved} approved article(s) across {Object.keys(summary.news_sources.by_source_type).length} source class(es); {summary.news_sources.pending_review} awaiting source review.</p><p className="mt-1 text-[10px] text-slate-600">Open claim-review requests: {summary.news_sources.pending_claim_reviews}. All values are database counts.</p></div>
+        <a href="/news-review" className="rounded-lg border border-cyan/20 px-3 py-2 text-xs text-cyan hover:bg-cyan/[0.05]">Review news evidence</a>
+      </Panel>
+      <div className="mt-5 grid gap-5 xl:grid-cols-2">
+        <Panel className="p-5 sm:p-6"><p className="text-sm font-medium text-white">Submissions by module</p>{summary.total_submissions ? <div className="mt-4 h-[230px]"><Suspense fallback={<Loading label="Loading chart…" />}><AnalyticsChart data={chartData} /></Suspense></div> : <EmptyState title="No analytics yet" detail="Persisted submissions will appear after the first completed analysis." />}</Panel>
+        <div className="space-y-5">
+          <Panel className="p-5"><p className="text-sm font-medium text-white">Observed URL risk distribution</p><p className="mt-1 text-[10px] text-slate-500">Rule categories from saved URL assessments; not a site-safety metric.</p>{riskChartData.length ? <div className="mt-3 h-[170px]"><Suspense fallback={<Loading label="Loading chart…" />}><AnalyticsChart data={riskChartData} /></Suspense></div> : <p className="mt-4 text-xs text-slate-600">No website analyses in the database.</p>}</Panel>
+          <Panel className="p-5"><p className="text-sm font-medium text-white">Verdict distributions</p><div className="mt-4 grid gap-4 sm:grid-cols-3">{[
+            ["Recruitment", summary.recruitment.by_verdict],
+            ["Website risk", summary.website_risk.by_category],
+            ["News claims", summary.news_verification.by_verdict],
+          ].map(([label, values]) => <div key={label as string} className="rounded-lg border border-white/[0.06] bg-white/[0.015] p-3"><p className="text-xs text-slate-300">{label as string}</p><ul className="mt-2 space-y-1.5">{Object.entries(values as Record<string, number>).length ? Object.entries(values as Record<string, number>).map(([key, value]) => <li key={key} className="flex justify-between gap-2 text-[10px] text-slate-500"><span>{key}</span><span className="text-slate-300">{value}</span></li>) : <li className="text-[10px] text-slate-600">No records</li>}</ul></div>)}</div></Panel>
+          <Panel className="p-5"><p className="text-sm font-medium text-white">Approved evidence catalog</p><p className="mt-2 text-2xl font-semibold text-white">{summary.approved_evidence_sources.total}</p><p className="mt-1 text-xs text-slate-500">Approved reference versions only</p><div className="mt-3 space-y-1.5">{Object.entries(summary.approved_evidence_sources.by_authority).map(([authority, count]) => <p key={authority} className="flex justify-between text-[10px] text-slate-500"><span>{authority}</span><span>{count}</span></p>)}</div></Panel>
+        </div>
+      </div>
+      <div className="mt-5"><ModelStatusPanel summary={summary} /></div>
+      <Panel className="mt-5 overflow-hidden">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06] p-5"><div><p className="text-sm font-medium text-white">Filterable analysis history</p><p className="mt-1 text-xs text-slate-500">Search by saved report fields and filter by module or verdict.</p></div><div className="flex flex-wrap gap-2">
+          <select aria-label="Filter by report type" value={kind} onChange={(event) => { setKind(event.target.value); setStatus(""); }} className="rounded-lg border border-white/10 bg-[#0a1722] px-3 py-2 text-xs text-slate-300"><option value="all">All modules</option><option value="recruitment">Recruitment</option><option value="website">Website risk</option><option value="news">News claims</option></select>
+          <select aria-label="Filter by result" value={status} onChange={(event) => setStatus(event.target.value)} className="rounded-lg border border-white/10 bg-[#0a1722] px-3 py-2 text-xs text-slate-300"><option value="">All results</option>{[...new Set([...Object.keys(summary.recruitment.by_verdict), ...Object.keys(summary.website_risk.by_category), ...Object.keys(summary.news_verification.by_verdict)])].map((item) => <option key={item}>{item}</option>)}</select>
+          <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#0a1722] px-3"><Search size={13} className="text-slate-500" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reports" className="w-36 bg-transparent py-2 text-xs text-slate-300 outline-none placeholder:text-slate-600" /></label>
+        </div></div>
+        {history === null ? <Loading /> : history.length ? <div className="divide-y divide-white/[0.06]">{history.map((item) => <div key={`${item.kind}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"><div className="min-w-0"><p className="truncate text-xs font-medium text-slate-200">{item.title}</p><p className="mt-1 text-[10px] text-slate-500">{item.kind} · {item.detail} · {new Date(item.created_at).toLocaleString()}</p></div><div className="flex items-center gap-3"><span className="max-w-52 text-right text-[10px] text-slate-400">{item.status}</span><a href={api.reportPdfUrl(item.kind, item.id)} aria-label={`Download ${item.kind} PDF report`} className="text-cyan hover:text-white"><ArrowDownToLine size={15} /></a></div></div>)}</div> : <EmptyState title="No matching reports" detail="Try changing the filters or complete a new analysis." />}
+      </Panel>
+    </>}
+  </>;
+}
+
+export function UnifiedReportsPage() {
+  const [history, setHistory] = useState<AnalysisHistoryRecord[] | null>(null);
+  const [error, setError] = useState("");
+  const [kind, setKind] = useState("all");
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    setHistory(null);
+    api.analysisHistory({ kind, search }).then(setHistory).catch((reason: Error) => setError(reason.message));
+  }, [kind, search]);
+  return <><PageHeading eyebrow="SAVED REPORTS" title="Reports history" description="Search and filter persisted recruitment, URL-risk, and news analyses; export individual evidence reports as PDFs." />
+    {error && <ErrorMessage>{error}</ErrorMessage>}
+    <Panel className="overflow-hidden">
+      <div className="flex flex-wrap gap-2 border-b border-white/[0.06] p-4"><select aria-label="Filter report type" value={kind} onChange={(event) => setKind(event.target.value)} className="rounded-lg border border-white/10 bg-[#0a1722] px-3 py-2 text-xs text-slate-300"><option value="all">All modules</option><option value="recruitment">Recruitment</option><option value="website">Website risk</option><option value="news">News claims</option></select><label className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#0a1722] px-3"><Search size={13} className="text-slate-500" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reports" className="w-48 bg-transparent py-2 text-xs text-slate-300 outline-none placeholder:text-slate-600" /></label></div>
+      {history === null ? <Loading /> : history.length ? <div className="divide-y divide-white/[0.06]">{history.map((item) => <div key={`${item.kind}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"><div className="min-w-0"><p className="truncate text-xs font-medium text-slate-200">{item.title}</p><p className="mt-1 text-[10px] text-slate-500">{item.kind} · {item.detail} · {new Date(item.created_at).toLocaleString()}</p></div><div className="flex items-center gap-3"><span className="max-w-52 text-right text-[10px] text-slate-400">{item.status}</span><a href={api.reportPdfUrl(item.kind, item.id)} className="inline-flex items-center gap-1.5 text-xs text-cyan hover:text-white"><ArrowDownToLine size={14} />PDF</a></div></div>)}</div> : <EmptyState title="No saved reports" detail="Completed analyses will be listed here with their downloadable PDF evidence reports." />}
+    </Panel>
+  </>;
+}

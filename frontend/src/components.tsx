@@ -1,7 +1,7 @@
 import { motion } from "framer-motion";
 import {
   Activity, ArrowDownToLine, ArrowRight, BadgeCheck, CircleHelp, FileCheck2, FileText,
-  Fingerprint, LayoutDashboard, Link2, Menu, Shield, ShieldAlert, ShieldCheck, X,
+  Fingerprint, Globe2, LayoutDashboard, Link2, Menu, Shield, ShieldAlert, ShieldCheck, X,
 } from "lucide-react";
 import { Link, NavLink } from "react-router-dom";
 import type { ReactNode } from "react";
@@ -12,7 +12,11 @@ import type { EvidenceItem, Verdict } from "./types";
 const navigation = [
   { to: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { to: "/recruitment", label: "Recruitment check", icon: FileCheck2 },
+  { to: "/website-risk", label: "Website risk", icon: Globe2 },
+  { to: "/news", label: "News verification", icon: FileText },
+  { to: "/analytics", label: "Advanced analytics", icon: Activity },
   { to: "/references", label: "Reference review", icon: ShieldCheck },
+  { to: "/news-review", label: "News evidence review", icon: ShieldCheck },
   { to: "/reports", label: "Reports history", icon: Activity },
   { to: "/about", label: "About platform", icon: CircleHelp },
 ];

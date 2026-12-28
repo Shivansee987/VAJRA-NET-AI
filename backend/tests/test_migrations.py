@@ -1,0 +1,44 @@
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect
+
+from app.config import get_settings
+
+
+def test_initial_alembic_revision_creates_complete_schema(tmp_path, monkeypatch):
+    database_path = tmp_path / "alembic.db"
+    monkeypatch.setattr(get_settings(), "database_url", f"sqlite:///{database_path.as_posix()}")
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.upgrade(config, "head")
+
+    engine = create_engine(f"sqlite:///{database_path.as_posix()}")
+    try:
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        article_columns = {column["name"] for column in inspector.get_columns("news_evidence_articles")}
+    finally:
+        engine.dispose()
+    assert {
+        "alembic_version",
+        "verification_reports",
+        "reference_versions",
+        "reference_chunks",
+        "website_risk_reports",
+        "news_verification_reports",
+        "news_evidence_articles",
+        "news_claim_reviews",
+        "audit_events",
+    } <= tables
+    assert {
+        "source_name",
+        "source_url",
+        "publication_timestamp",
+        "retrieval_timestamp",
+        "title",
+        "source_type",
+        "content_hash",
+        "review_status",
+        "correction_status",
+    } <= article_columns

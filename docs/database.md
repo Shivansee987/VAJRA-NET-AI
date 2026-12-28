@@ -52,6 +52,28 @@ Duplicate detection rejects an existing content hash or the same source URL + no
 
 Chunks are created only after approval. Retrieval joins to reference versions and filters `review_status = 'approved'`; pending and superseded material is not returned. SQLite ranks vectors using a local cosine function. PostgreSQL uses the `<=>` cosine-distance operator. The HNSW index is an acceleration structure, not an evidence/authenticity signal.
 
+## `website_risk_reports`
+
+Stores URL risk outcomes and the offline feature assessment. `url_display` is sanitized before storage (credentials and path/query/fragment contents are omitted); the normalized domain, rule category/score, report indicators, and timestamp are indexed or retained for history and analytics. The full user-supplied path, query, and credentials are not persisted.
+
+## `news_verification_reports`
+
+Stores submitted claim text, final evidence-based verdict, claim-level NLI/retrieval output, exact approved-source citations, and timestamp. Treat this content as user-submitted data and protect the database and backups accordingly.
+
+## `news_evidence_articles`
+
+Stores feed-supplied or manually supplied permitted excerpts, never scraped article bodies. Each row includes source name/type, original URL, publication and retrieval timestamps, title, ingestion method, SHA-256 over the canonical title/excerpt payload, review status, correction status, reviewer, notes, and review timestamp. New rows are always `pending`. Only curator-approved `official_statement` or `independent_reporting` rows marked `none_known` are searchable; opinions, unverified claims, unknown correction state, corrected/retracted records are excluded. Content is capped at 4,000 characters for manual submissions and 2,000 characters for RSS excerpts.
+
+## `news_claim_reviews`
+
+Stores one human-review request per saved news report/claim index, the claim snapshot, pending/completed state, reviewer decision/rationale, and timestamps. Human decisions do not alter the automated report. Successful requests and decisions are also written to `audit_events`.
+
+## `audit_events`
+
+Stores reference mutation actions (`reference.ingested`, `reference.approved`, `reference.reindexed`), news article ingestion/approval/rejection, claim-review requests/decisions, and report creation actions. Entries contain report/version target IDs, non-secret metadata such as verdict/category/hash/source classification, and event time; raw claim text, URL credentials/paths, and curator tokens are not copied into audit details. Failed curator authentication is emitted to application logs without the supplied credential. The shared curator key does not identify a person.
+
 ## Versioning, migrations, retention
 
-The current startup `create_all()` is suitable only for this research foundation. It does not update existing schemas safely when fields change. Production/concurrent environments must replace it with versioned Alembic migrations and define rollback, backups, audit/retention periods, reference revocation, curator identity, and deletion policy. A curator key is a shared role gate, not individual attribution.
+The repository includes an initial Alembic baseline and a follow-up news evidence/review revision. Local development defaults to `AUTO_CREATE_SCHEMA=true`; the deployment configuration disables `create_all()` and runs `alembic upgrade head` before starting the API. For a fresh database, apply migrations normally. For an existing baseline database, take a verified backup and apply the news revision; for older `create_all()` databases, compare every table/index against the migration chain before stamping any revision. Stamping does not create or validate missing objects. Never use a downgrade as a substitute for restoring data.
+
+Retention periods, reference revocation, curator identity, and deletion policy still require deployment-specific decisions. A curator key is a shared role gate, not individual attribution.

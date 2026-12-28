@@ -1,4 +1,6 @@
 import ipaddress
+from datetime import datetime
+from typing import Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
@@ -79,3 +81,72 @@ class ClaimVerificationRequest(BaseModel):
     claim: str = Field(min_length=3, max_length=2000)
     reference_id: str | None = None
     top_k: int = Field(default=5, ge=1, le=20)
+
+
+class URLRiskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    url: str = Field(min_length=3, max_length=2048)
+
+
+class NewsVerificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    text: str = Field(min_length=3, max_length=10_000)
+    top_k: int = Field(default=5, ge=1, le=10)
+
+
+class NewsArticleSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    source_name: str = Field(min_length=2, max_length=255)
+    source_url: HttpUrl
+    publication_timestamp: datetime | None = None
+    title: str = Field(min_length=3, max_length=1000)
+    source_type: Literal[
+        "official_statement", "independent_reporting", "opinion", "unverified_claim"
+    ]
+    content: str = Field(min_length=3, max_length=4000)
+
+    @field_validator("source_url")
+    @classmethod
+    def check_public_source_url(cls, value: HttpUrl) -> HttpUrl:
+        return validate_public_https_url(value)
+
+
+class NewsArticleDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    decision: Literal["approve", "reject"]
+    source_type: Literal[
+        "official_statement", "independent_reporting", "opinion", "unverified_claim"
+    ]
+    correction_status: Literal["unknown", "none_known", "corrected", "retracted"]
+    source_reviewed: bool
+    public_access_confirmed: bool
+    review_notes: str = Field(min_length=10, max_length=2000)
+
+
+class NewsArticleReReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    source_type: Literal[
+        "official_statement", "independent_reporting", "opinion", "unverified_claim"
+    ]
+    correction_status: Literal["unknown", "none_known", "corrected", "retracted"]
+    source_reviewed: bool
+    public_access_confirmed: bool
+    review_notes: str = Field(min_length=10, max_length=2000)
+
+
+class NewsClaimReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim_index: int = Field(ge=0, le=9)
+
+
+class NewsClaimReviewDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    decision: Literal["supported", "contradicted", "insufficient", "needs_more_evidence"]
+    review_notes: str = Field(min_length=10, max_length=2000)

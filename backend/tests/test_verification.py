@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import database, main
 from app.config import get_settings
+from app.models import AuditEvent
 from app.services.nli import _classify_scores, nli_status
 from app.services.evaluation import evaluate_records
 from app.services.model_paths import cached_model_revision, resolve_model_path
@@ -298,6 +299,38 @@ def test_approved_reference_supports_matching_notice_with_exact_citations(api_cl
         and item["citation"]["document_sha256"] == reference["document_sha256"]
         for item in report["evidence"]
     )
+
+
+def test_reference_ingestion_and_approval_are_audited(api_client):
+    ingested = ingest_reference(api_client)
+    assert ingested.status_code == 201
+    version_id = ingested.json()["id"]
+    approved = approve_reference(api_client, version_id)
+    assert approved.status_code == 200
+
+    with database.SessionLocal() as db:
+        events = db.query(AuditEvent).order_by(AuditEvent.action).all()
+    assert [event.action for event in events] == ["reference.approved", "reference.ingested"]
+    assert events[0].details["document_sha256"] == ingested.json()["document_sha256"]
+    assert events[1].target_id == version_id
+
+
+def test_news_verification_cites_approved_sources_only(api_client):
+    pending = ingest_reference(api_client).json()
+    claim = "The application deadline is 31 January 2026."
+
+    before_approval = api_client.post("/api/news/verify", json={"text": claim})
+    assert before_approval.status_code == 200
+    assert before_approval.json()["verdict"] == "Insufficient Evidence"
+    assert before_approval.json()["claims"][0]["evidence"] == []
+
+    assert approve_reference(api_client, pending["id"]).status_code == 200
+    after_approval = api_client.post("/api/news/verify", json={"text": claim})
+    assert after_approval.status_code == 200
+    evidence = after_approval.json()["claims"][0]["evidence"]
+    assert evidence
+    assert evidence[0]["citation"]["source_url"] == REFERENCE_METADATA["source_url"]
+    assert evidence[0]["citation"]["document_sha256"] == pending["document_sha256"]
 
 
 def test_deadline_and_eligibility_conflicts_are_discrepancies(api_client):

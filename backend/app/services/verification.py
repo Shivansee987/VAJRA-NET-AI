@@ -1,10 +1,13 @@
 from typing import Any
+import re
+from urllib.parse import urlparse
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import ReferenceVersion
 from app.services.embeddings import embedding_status
+from app.services.news_evidence import article_citation, search_approved_news_articles
 from app.services.ner import extract_named_entities, ner_status
 from app.services.nli import classify_pairs, nli_status
 from app.services.pdf_parser import ExtractedPDF
@@ -49,6 +52,12 @@ def _citation(chunk: dict | None) -> dict | None:
         "title": chunk["title"],
         "authority": chunk["authority"],
         "source_url": chunk["source_url"],
+        "source_type": "official_reference",
+        "published_at": chunk.get("publication_date"),
+        "retrieved_at": (
+            chunk["reviewed_at"].isoformat()
+            if chunk.get("reviewed_at") else None
+        ),
         "document_url": f"/api/references/versions/{chunk['reference_version_id']}/document",
         "document_sha256": chunk["document_sha256"],
         "page_number": chunk["page_number"],
@@ -218,6 +227,7 @@ def verify_claim(
     *,
     reference_id: str | None = None,
     top_k: int = 5,
+    include_news_articles: bool = False,
 ) -> dict[str, Any]:
     candidate_version_ids = None
     if reference_id:
@@ -240,6 +250,16 @@ def verify_claim(
             "similarity": item["similarity"],
             "citation": _citation(item),
         })
+    if include_news_articles:
+        articles = search_approved_news_articles(db, claim, top_k=top_k)
+        article_assessments = classify_pairs([(item["assessment_text"], claim) for item in articles])
+        for item, assessment in zip(articles, article_assessments, strict=True):
+            results.append({
+                "status": assessment["label"],
+                "assessment": assessment,
+                "similarity": item["similarity"],
+                "citation": article_citation(item),
+            })
     verdict = "insufficient"
     labels = {item["status"] for item in results if item["status"] in {"supported", "contradicted"}}
     if labels == {"supported", "contradicted"}:
@@ -248,16 +268,50 @@ def verify_claim(
         verdict = "contradicted"
     elif labels == {"supported"}:
         verdict = "supported"
+    if include_news_articles and verdict in {"supported", "contradicted"}:
+        domains = {
+            (urlparse(item["citation"]["source_url"]).hostname or "").casefold()
+            for item in results
+            if item["status"] == verdict and item.get("citation", {}).get("source_url")
+        }
+        explicit_year = bool(re.search(r"\b(?:19|20)\d{2}\b", claim))
+        if len(domains) < 2 or explicit_year:
+            verdict = "human_review_required"
+
+    temporal_context = None
+    if include_news_articles:
+        temporal_context = {
+            "explicit_year_mentions": re.findall(r"\b(?:19|20)\d{2}\b", claim),
+            "evidence_publication_dates": [
+                item["citation"].get("published_at")
+                for item in results
+                if item.get("citation", {}).get("published_at")
+            ],
+            "evidence_retrieval_dates": [
+                item["citation"].get("retrieved_at")
+                for item in results
+                if item.get("citation", {}).get("retrieved_at")
+            ],
+            "note": "Publication and retrieval dates are surfaced for review; dates alone do not prove or disprove a claim.",
+        }
+    if include_news_articles and verdict == "human_review_required":
+        explanation = (
+            "Retrieved evidence requires human review because independent corroboration is limited "
+            "or the claim contains an explicit year. Compare source provenance and publication dates."
+        )
+    elif results:
+        explanation = (
+            "This result is generated only from retrieved approved-reference excerpts; "
+            "semantic similarity alone is not treated as proof."
+        )
+    else:
+        explanation = "No approved reference excerpts were retrieved; the claim remains unverified."
     return {
         "claim": claim,
         "verdict": verdict,
         "evidence": results,
         "model_status": nli_status(),
         "retrieval_status": embedding_status(),
-        "explanation": (
-            "This result is generated only from retrieved approved-reference excerpts; "
-            "semantic similarity alone is not treated as proof."
-            if results else
-            "No approved reference excerpts were retrieved; the claim remains unverified."
-        ),
+        "temporal_context": temporal_context,
+        "explanation": explanation,
     }

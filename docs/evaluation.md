@@ -58,6 +58,22 @@ The report prints the number of dataset rows, applicable sample counts, and a wa
 
 The real-inference runner additionally reports end-to-end correct-verdict rate and a false-positive rate defined as a `Supported by Official Evidence` prediction on a labeled discrepancy or insufficient-evidence case. Its timing is warm-model service time and excludes process startup and PDF rasterization. It refuses to write a result when the embedding, NLI, or NER adapters did not actually load. Model weights are cached outside the repository and their resolved commit revisions are recorded in each result.
 
+The website URL classifier has a separate training/evaluation pipeline and stores its measured JSON under ignored `backend/evaluation/results/url-risk-evaluation.json`. Dataset provenance, exact preprocessing/split, the observed confusion matrix and metrics, and generalization limits are documented in [dataset-url-risk.md](dataset-url-risk.md). Do not combine these general-domain URL results with recruitment/news model metrics or describe them as defence-site accuracy.
+
+## Defence-news evaluation
+
+`backend/scripts/evaluate_news.py` evaluates a caller-supplied JSONL collection using claim macro-F1 and confusion counts, false-positive rate for a `supported` prediction, evidence Recall@5, citation accuracy, temporal-consistency accuracy, abstention behavior, and mean/p95 supplied response latency. It does not execute inference, validate a publisher license, or establish that a source is authentic. Rows require a reviewed category (`genuine_evidence`, `synthetic_alteration`, or `unverified_claim`), labels, relevant/retrieved/cited source IDs, citation-validity annotations, and abstention labels. Temporal and latency metrics are omitted (`null`) when corresponding annotations are absent. The script refuses empty or malformed data.
+
+Run it only after independent collection and review:
+
+```powershell
+Set-Location backend
+.venv\Scripts\python.exe -m scripts.evaluate_news evaluation\news-reviewed.jsonl --output evaluation\results\news-evaluation.json
+Set-Location ..
+```
+
+No manually reviewed real-world defence-news collection is available in this workspace: the attempted official Indian PIB feed request returned HTTP 403, and there is no independent reviewer to adjudicate labels. No real-world news metric is therefore reported. Do not mix genuine public evidence, synthetic alterations, and unverified claims in one category; record source provenance/terms, event and publication dates, reviewer rationale, disagreements/adjudication, and split IDs before evaluating. Synthetic fixtures in automated tests are not a benchmark.
+
 ## Reporting requirements
 
 Publish sample counts and uncertainty intervals (for example, bootstrap confidence intervals) alongside point estimates, include per-field/class breakdowns and error analysis, state model/checkpoint versions and hardware, and label synthetic demonstrations separately from measured test results. Do not equate retrieval rank, NLI score, or extraction accuracy with source authenticity or verification guarantees.

@@ -18,6 +18,7 @@ from app.schemas import (
 )
 from app.security import Curator
 from app.services.embeddings import embedding_status, embed_texts
+from app.services.audit import record_audit_event
 from app.services.nli import nli_status
 from app.services.ner import ner_status
 from app.services.pdf_parser import PDFExtractionError, extract_pdf_text
@@ -70,6 +71,12 @@ def _persist_new_reference(db: Session, submission, document, contents, *, refer
     try:
         record = create_reference_version(
             db, submission, document, contents, reference_id=reference_id
+        )
+        record_audit_event(
+            db,
+            "reference.ingested",
+            target_id=record.id,
+            details={"reference_id": record.reference_id, "version": record.version},
         )
         db.commit()
         db.refresh(record)
@@ -147,6 +154,17 @@ def approve_reference_version(
             reviewer="curator",
             review_notes=approval.review_notes,
             page_texts=record.document_pages,
+        )
+        record_audit_event(
+            db,
+            "reference.approved",
+            target_id=record.id,
+            details={
+                "reference_id": record.reference_id,
+                "version": record.version,
+                "document_sha256": record.document_sha256,
+                "indexed_chunks": chunks_created,
+            },
         )
         db.commit()
         db.refresh(record)
@@ -256,6 +274,12 @@ def reindex_reference(version_id: str, _: str = Curator, db: Session = Depends(g
         raise HTTPException(status_code=409, detail="Only approved reference versions can be indexed.")
     try:
         count = index_approved_reference(db, record)
+        record_audit_event(
+            db,
+            "reference.reindexed",
+            target_id=record.id,
+            details={"reference_id": record.reference_id, "version": record.version, "indexed_chunks": count},
+        )
         db.commit()
     except ValueError as error:
         db.rollback()

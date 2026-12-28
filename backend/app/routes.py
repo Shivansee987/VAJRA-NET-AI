@@ -8,6 +8,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import VerificationReport
 from app.services.pdf_parser import PDFExtractionError, extract_pdf_text
+from app.services.audit import record_audit_event
 from app.services.verification import verify_recruitment_document
 
 
@@ -48,6 +49,17 @@ def verify_recruitment(file: UploadFile = File(...), db: Session = Depends(get_d
         report=report,
     )
     db.add(record)
+    db.flush()
+    record_audit_event(
+        db,
+        "report.recruitment.created",
+        target_id=record.id,
+        details={
+            "verdict": record.verdict,
+            "pages_analyzed": report["metadata"]["pages_analyzed"],
+            "reference_count": len(report["references_consulted"]),
+        },
+    )
     db.commit()
     db.refresh(record)
     return {"id": record.id, "filename": record.filename, "created_at": record.created_at, **report}

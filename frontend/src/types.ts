@@ -4,7 +4,7 @@ export type Verdict =
   | "Insufficient Evidence";
 
 export interface Citation {
-  reference_id: string;
+  reference_id?: string;
   reference_version_id?: string;
   chunk_id?: string;
   version?: number;
@@ -16,6 +16,14 @@ export interface Citation {
   page_number?: number;
   snippet?: string;
   reviewed_at?: string;
+  article_id?: string;
+  source_type?: "official_reference" | "official_statement" | "independent_reporting" | "opinion" | "unverified_claim";
+  published_at?: string | null;
+  retrieved_at?: string | null;
+  content_sha256?: string;
+  correction_status?: "unknown" | "none_known" | "corrected" | "retracted";
+  citation_type?: string;
+  domain?: string;
 }
 
 export interface EvidenceItem {
@@ -119,4 +127,141 @@ export interface ModelStatus {
   nli: { status: string; model: string; confidence_threshold?: number; error_type?: string };
   ner: { status: string; model: string; error_type?: string };
   explanation: { status: string; method: string; llm_used: boolean };
+}
+
+export interface WebsiteRiskReport {
+  id: string;
+  created_at: string;
+  url_display: string;
+  domain: string | null;
+  risk_category: "Low Observed Risk" | "Elevated Risk" | "High Risk" | "Insufficient Information";
+  risk_score: number | null;
+  indicators: Array<{ code: string; label: string; detail: string; risk_points: number }>;
+  features: Record<string, number>;
+  classifier: {
+    status: string;
+    prediction: "phishing" | "legitimate" | null;
+    score: number | null;
+    score_calibrated: false;
+    model?: string;
+  };
+  classifier_status: {
+    status: string;
+    method: string;
+    dataset_name?: string;
+    dataset_source?: string;
+    dataset_sha256?: string;
+    test_metrics?: Record<string, number>;
+    reason?: string;
+    error_type?: string;
+    confidence_calibrated?: false;
+  };
+  explanation: string;
+  recommendations: string[];
+  disclaimer: string;
+}
+
+export interface NewsEvidence {
+  status: "supported" | "contradicted" | "insufficient";
+  assessment: {
+    label: "supported" | "contradicted" | "insufficient";
+    confidence: number | null;
+    model: string;
+    method: string;
+    error_type?: string;
+  };
+  similarity: number;
+  citation: Citation | null;
+}
+
+export interface NewsClaimAssessment {
+  claim: string;
+  verdict: "supported" | "contradicted" | "insufficient" | "human_review_required";
+  evidence: NewsEvidence[];
+  model_status: ModelStatus["nli"];
+  retrieval_status: ModelStatus["embedding"];
+  explanation: string;
+  temporal_context?: {
+    explicit_year_mentions: string[];
+    evidence_publication_dates: string[];
+    evidence_retrieval_dates: string[];
+    note: string;
+  } | null;
+}
+
+export interface NewsVerificationReport {
+  id: string;
+  created_at: string;
+  analyzed_at: string;
+  verdict: "Supported by Evidence" | "Contradicted by Evidence" | "Insufficient Evidence" | "Human Review Required";
+  submitted_text: string;
+  claims: NewsClaimAssessment[];
+  named_entities: Array<{ text: string; entity: string; score: number; score_calibrated: false; method: string; used_for_verdict: false }>;
+  entity_model_status: ModelStatus["ner"];
+  nli_model_status: ModelStatus["nli"];
+  explanation: string;
+  evidence_policy: string;
+  disclaimer: string;
+}
+
+export interface NewsArticle {
+  id: string;
+  source_name: string;
+  source_url: string;
+  publication_timestamp: string | null;
+  retrieval_timestamp: string;
+  title: string;
+  source_type: "official_statement" | "independent_reporting" | "opinion" | "unverified_claim";
+  ingestion_method: "manual" | "rss";
+  content_hash: string;
+  content: string;
+  review_status: "pending" | "approved" | "rejected";
+  correction_status: "unknown" | "none_known" | "corrected" | "retracted";
+  review_notes: string | null;
+  reviewed_at: string | null;
+}
+
+export interface NewsFeed {
+  id: string;
+  name: string;
+  url: string;
+  source_type: "official_statement" | "independent_reporting";
+  terms_url: string | null;
+}
+
+export interface NewsReviewQueueItem {
+  id: string;
+  news_report_id: string;
+  claim_index: number;
+  claim_text: string;
+  submitted_text: string | null;
+  automated_assessment: NewsClaimAssessment;
+  review_status: "pending" | "completed";
+}
+
+export interface AnalysisSummary {
+  total_submissions: number;
+  recruitment: { total: number; by_verdict: Record<string, number> };
+  website_risk: { total: number; by_category: Record<string, number> };
+  news_verification: { total: number; by_verdict: Record<string, number> };
+  news_sources: {
+    total: number;
+    approved: number;
+    pending_review: number;
+    by_source_type: Record<string, number>;
+    pending_claim_reviews: number;
+  };
+  approved_evidence_sources: { total: number; by_authority: Record<string, number> };
+  models: { url_classifier: WebsiteRiskReport["classifier_status"]; nli: ModelStatus["nli"]; ner: ModelStatus["ner"] };
+  generated_from_database: true;
+}
+
+export interface AnalysisHistoryRecord {
+  id: string;
+  kind: "recruitment" | "website" | "news";
+  created_at: string;
+  title: string;
+  detail: string;
+  status: string;
+  pdf_url: string;
 }

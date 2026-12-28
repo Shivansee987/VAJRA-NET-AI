@@ -1,6 +1,10 @@
-import type { ModelStatus, ReferenceRecord, ReportSummary, VerificationReport } from "./types";
+import type {
+  AnalysisHistoryRecord, AnalysisSummary, ModelStatus, NewsVerificationReport, ReferenceRecord,
+  NewsArticle, NewsFeed, NewsReviewQueueItem, ReportSummary, VerificationReport, WebsiteRiskReport,
+} from "./types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api").replace(/\/$/, "");
+const defaultApiBase = import.meta.env.DEV ? "http://127.0.0.1:8000/api" : "/api";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? defaultApiBase).replace(/\/$/, "");
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
@@ -82,4 +86,113 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ claim, reference_id: referenceId }),
     }),
+  analyzeWebsite: (url: string) =>
+    request<WebsiteRiskReport>("/website-risk/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    }),
+  websiteRiskReports: () => request<Array<Pick<WebsiteRiskReport, "id" | "created_at" | "url_display" | "domain" | "risk_category" | "risk_score">>>("/website-risk/reports"),
+  verifyNews: (text: string) =>
+    request<NewsVerificationReport>("/news/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }),
+  newsReports: () => request<Array<Pick<NewsVerificationReport, "id" | "created_at" | "verdict"> & { preview: string }>>("/news/reports"),
+  requestNewsReview: (reportId: string, claimIndex: number) =>
+    request<{ id: string; review_status: string }>(`/news/reports/${encodeURIComponent(reportId)}/review-request`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ claim_index: claimIndex }),
+    }),
+  newsArticleQueue: (key: string) => request<NewsArticle[]>("/news/articles/review-queue", {
+    headers: { Authorization: `Bearer ${key}` },
+  }),
+  newsFeeds: (key: string) => request<NewsFeed[]>("/news/feeds", {
+    headers: { Authorization: `Bearer ${key}` },
+  }),
+  approvedNewsArticles: () => request<NewsArticle[]>("/news/articles"),
+  ingestNewsFeed: (key: string, feedId: string) =>
+    request<{ source_id: string; retrieved_items: number; inserted: number; duplicates: number; pending_review: number }>(
+      `/news/feeds/${encodeURIComponent(feedId)}/ingest`,
+      { method: "POST", headers: { Authorization: `Bearer ${key}` } },
+    ),
+  ingestNewsArticle: (key: string, article: Record<string, unknown>) =>
+    request<NewsArticle>("/news/articles", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(article),
+    }),
+  decideNewsArticle: (
+    key: string,
+    articleId: string,
+    decision: {
+      decision: "approve" | "reject";
+      source_type: NewsArticle["source_type"];
+      correction_status: NewsArticle["correction_status"];
+      source_reviewed: boolean;
+      public_access_confirmed: boolean;
+      review_notes: string;
+    },
+  ) => request<NewsArticle>(`/news/articles/${encodeURIComponent(articleId)}/decision`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify(decision),
+  }),
+  reReviewNewsArticle: (
+    key: string,
+    articleId: string,
+    review: {
+      source_type: NewsArticle["source_type"];
+      correction_status: NewsArticle["correction_status"];
+      source_reviewed: boolean;
+      public_access_confirmed: boolean;
+      review_notes: string;
+    },
+  ) => request<NewsArticle>(`/news/articles/${encodeURIComponent(articleId)}/re-review`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify(review),
+  }),
+  newsArticleHistory: (key: string, articleId: string) =>
+    request<Array<{ action: string; created_at: string; details: Record<string, unknown> }>>(
+      `/news/articles/${encodeURIComponent(articleId)}/history`,
+      { headers: { Authorization: `Bearer ${key}` } },
+    ),
+  newsClaimReviewQueue: (key: string) => request<NewsReviewQueueItem[]>("/news/review-queue", {
+    headers: { Authorization: `Bearer ${key}` },
+  }),
+  decideNewsClaimReview: (
+    key: string,
+    reviewId: string,
+    decision: "supported" | "contradicted" | "insufficient" | "needs_more_evidence",
+    reviewNotes: string,
+  ) => request<Record<string, unknown>>(`/news/reviews/${encodeURIComponent(reviewId)}/decision`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, review_notes: reviewNotes }),
+  }),
+  newsReviewHistory: (key: string, reviewId: string) =>
+    request<Array<{ action: string; created_at: string; details: Record<string, unknown> }>>(
+      `/news/reviews/${encodeURIComponent(reviewId)}/history`,
+      { headers: { Authorization: `Bearer ${key}` } },
+    ),
+  analyticsSummary: () => request<AnalysisSummary>("/analytics/summary"),
+  analysisHistory: (filters: { kind?: string; status?: string; search?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (filters.kind && filters.kind !== "all") query.set("kind", filters.kind);
+    if (filters.status) query.set("status", filters.status);
+    if (filters.search) query.set("search", filters.search);
+    const suffix = query.toString();
+    return request<AnalysisHistoryRecord[]>(`/analytics/history${suffix ? `?${suffix}` : ""}`);
+  },
+  reportPdfUrl: (kind: AnalysisHistoryRecord["kind"], id: string) => {
+    const paths = {
+      recruitment: `/reports/${encodeURIComponent(id)}/pdf`,
+      website: `/website-risk/reports/${encodeURIComponent(id)}/pdf`,
+      news: `/news/reports/${encodeURIComponent(id)}/pdf`,
+    };
+    return `${API_BASE}${paths[kind]}`;
+  },
 };

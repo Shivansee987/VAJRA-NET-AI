@@ -294,6 +294,8 @@ def search_approved_chunks(
             "title": version.recruitment_title,
             "notification_number": version.notification_number,
             "source_url": version.source_url,
+            "publication_date": version.publication_date,
+            "reviewed_at": version.verification_timestamp,
             "document_sha256": version.document_sha256,
             "page_number": chunk.page_number,
             "content": chunk.content,

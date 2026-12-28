@@ -2,7 +2,7 @@
 
 **Verify Intelligence. Detect Deception. Build Trust.**
 
-An evidence-led B.Tech CSE project for reviewing public defence recruitment notices. Phase 1 provides PDF extraction and report history; Phases 2 and 3 add curated reference governance, approved-only retrieval, optional pretrained NLP/NLI models, deterministic cited explanations, and evaluation tooling.
+An evidence-led B.Tech CSE project for reviewing public defence recruitment notices, suspicious URL patterns, and public defence-related claims. It includes curated reference governance, approved-only retrieval, optional pretrained NLP/NLI models, explainable URL analysis, database-backed analytics, deterministic cited explanations, and evaluation tooling.
 
 > **Evidence policy:** The runtime reference database starts empty. A reference is searchable only after an authorized curator reviews and approves its public source. No official notices are bundled. A missing match or coverage gap yields **Insufficient Evidence**. Similarity scores are retrieval ranks, not proof of authenticity.
 
@@ -10,12 +10,18 @@ An evidence-led B.Tech CSE project for reviewing public defence recruitment noti
 
 - Responsive React/TypeScript dashboard, recruitment report, report history, source review, model status, and about pages.
 - FastAPI APIs for PDF analysis, reference ingestion/review/versioning, approved-only search, claim assessment, model status, and saved reports.
+- Offline website URL risk analysis with 16 URL features, explainable rule indicators, safe redaction, and an optional UCI-trained Logistic Regression artifact.
+- Defence-news claim assessment using approved evidence retrieval, optional NLI, optional NER suggestions, exact citations, and an explicit insufficient-evidence outcome.
+- Curator-controlled RSS/Atom and manual news-evidence intake, source/correction review, human claim review, article provenance hashes, and audited reviewer decisions.
+- Database-derived analytics, unified searchable/filterable report history, and downloadable PDF reports across recruitment, URL, and news analyses.
+- Reference/news audit events, process-local expensive-request rate limiting, and Alembic schema migrations.
 - PDF type/signature/size/page validation, PyMuPDF extraction, optional Tesseract OCR, field-label rules, optional NER suggestions, and explicit missing fields.
 - SHA-256 reference deduplication, HTTPS/public-host checks, shared curator-token authorization, required human approval attestation, version history, and source-document viewing only after approval.
 - Chunk-level reference citations and cosine vector retrieval. PostgreSQL uses `pgvector`; SQLite stores vectors as JSON and ranks them locally. Sentence Transformers is used when its model is cached; otherwise a clearly labeled lexical vector fallback is used.
 - Optional pretrained NLI comparison. Without model weights, NLI is marked unavailable and uncategorized claims remain insufficient; exact field comparisons still work.
 - Deterministic evidence-grounded explanation templates (no LLM calls and no generated citations).
 - Evaluation CLI for extraction precision/recall/F1, NLI accuracy/macro-F1, retrieval Recall@K/MRR, and response-time statistics. No real-world model metrics are claimed.
+- A reproducible host-grouped URL classifier training pipeline; its actual UCI test-split metrics and dataset limitations are documented in [docs/dataset-url-risk.md](docs/dataset-url-risk.md).
 
 ## Prerequisites
 
@@ -42,7 +48,7 @@ Set `CURATOR_API_KEY` in `.env` to a private random value of at least 32 charact
 backend\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Never put this key in `VITE_*`, source code, or a committed file. The reference-review UI accepts the key in memory for the current page; it does not persist it in browser storage.
+Never put this key in `VITE_*`, source code, or a committed file. The reference- and news-review UIs accept the key in memory for the current page; they do not persist it in browser storage.
 
 Run the API:
 
@@ -85,6 +91,29 @@ The cache command pins each public model repository to its resolved commit and d
 
 On CPU, first model initialization may take a while and use several GB of RAM across all three models. The configured machine was assessed at 16 GB RAM with 12 CPU threads; GPU acceleration is not available in this environment.
 
+### Public news evidence ingestion
+
+News feeds are disabled by default. Configure only exact HTTPS RSS/Atom endpoints after reviewing the source terms and access policy:
+
+```dotenv
+NEWS_FEED_ALLOWED_HOSTS=pib.gov.in
+NEWS_FEED_SOURCES_JSON=[{"id":"pib-defence","name":"Reviewed official feed name","url":"https://pib.gov.in/path/to/verified-feed.xml","source_type":"official_statement","terms_url":"https://pib.gov.in/terms"}]
+```
+
+The example URL is a placeholder, not a confirmed PIB feed. A PIB RSS endpoint request returned HTTP 403 in this environment, so no official Indian article was fetched or included. The service rejects unknown hosts, private/reserved DNS results and redirects, enforces an 8-second timeout and a 2 MiB response cap, and fetches only the configured feed URL (never linked article pages). RSS/Atom excerpts are capped; publisher/API terms must permit the configured use. Licensed APIs are not wired to credentials or a provider adapter; use curator-approved manual summaries until an authorized adapter is configured.
+
+Authorized curators can also manually add a public source URL with a permitted short excerpt/summary in **News evidence review**. URLs are stored, not fetched; never paste full copyrighted articles. Every RSS or manual article is pending until a reviewer checks provenance, public/legal access, classification, and correction status. Unknown, opinion, unverified, corrected, or retracted material is excluded from automatic claim evidence. Approved citations include source class, original URL, publication/retrieval timestamps, and a content hash.
+
+To run the new reproducible news evaluation on an independently reviewed JSONL collection:
+
+```powershell
+Set-Location backend
+.venv\Scripts\python.exe -m scripts.evaluate_news evaluation\news-reviewed.jsonl --output evaluation\results\news-evaluation.json
+Set-Location ..
+```
+
+No manually reviewed real-world defence-news collection is included. The available external feed request was denied (HTTP 403), and the workspace has no independent annotator; do not generate results or claim model performance until a consented, source-verified collection is curated and labeled. The evaluator rejects empty datasets rather than emitting placeholder metrics.
+
 ### Tests, frontend build, and labeled evaluation
 
 ```powershell
@@ -95,6 +124,32 @@ Set-Location ..
 Set-Location backend
 .venv\Scripts\python.exe -m scripts.evaluate_models evaluation\labeled-example.jsonl
 Set-Location ..
+```
+
+### Train the optional offline URL classifier
+
+Obtain the UCI PhiUSIIL CSV under its published license and pass its local path. The dataset is not bundled.
+
+```powershell
+Set-Location backend
+.venv\Scripts\python.exe -m scripts.train_url_classifier "C:\path\to\PhiUSIIL_Phishing_URL_Dataset.csv" `
+  --dataset-name "UCI PhiUSIIL Phishing URL" `
+  --dataset-source "https://archive.ics.uci.edu/dataset/967/phiusiil+phishing+url+dataset" `
+  --phishing-label 0
+Set-Location ..
+```
+
+The model is stored under ignored `backend\var\`; measured evaluation JSON is under ignored `backend\evaluation\results\`. The classifier's raw score is uncalibrated; its output is not proof a site is phishing, safe, or official.
+
+### Container deployment foundation
+
+See [deployment and operations](docs/deployment.md). It requires a private `.env`, a sufficiently long curator key, and a database password; no credentials are checked in.
+
+```powershell
+Copy-Item .env.example .env
+# Configure DATABASE_URL, POSTGRES_PASSWORD, and CURATOR_API_KEY in .env.
+docker compose up --build -d
+Invoke-RestMethod http://127.0.0.1:8080/api/health
 ```
 
 `scripts.evaluate_models` evaluates caller-provided prediction labels; it does not run models. To run actual cached embedding, NLI, NER, extraction, retrieval, and end-to-end inference against the bundled labeled scenarios:
@@ -124,7 +179,7 @@ Automated URL checks do not prove domain ownership or official status. The app n
 ```text
 backend/
   app/                 FastAPI APIs, SQLAlchemy entities, PDF, retrieval, NLP/NLI, and evaluation services
-  scripts/             Labeled evaluation CLI
+  scripts/             Reproducible URL, model, and news evaluation CLIs
   tests/               Synthetic unit/API workflow tests
   requirements-ai.txt  Optional PyTorch/Transformers/Sentence Transformers packages
 frontend/
@@ -140,7 +195,12 @@ requirements.txt       Base backend dependencies
 - [Database schema and version policy](docs/database.md)
 - [AI/ML methodology](docs/methodology.md)
 - [Evaluation guide and dataset contract](docs/evaluation.md)
+- News article provenance, curator review, and news-evaluation contract (see [docs/api.md](docs/api.md) and [docs/database.md](docs/database.md))
 - [Automated and manual test cases](docs/test-cases.md)
+- [URL classifier dataset and measured baseline](docs/dataset-url-risk.md)
+- [Deployment and operations](docs/deployment.md)
+- [Academic project report outline](docs/project-report.md)
+- [Security review and dependency-audit notes](docs/security.md)
 
 ## Safety and limitations
 
@@ -149,4 +209,5 @@ requirements.txt       Base backend dependencies
 - URLs are never fetched; private/local destinations are rejected during reference ingestion. Application links extracted from notices are displayed as untrusted text.
 - Rule-based extraction and token-classification scores are uncalibrated. They may miss tables, unusual layouts, scanned text without OCR, and unlabeled claims.
 - Sentence Transformers, NER, and NLI are not bundled with weights. Their absence is visible in model status. SQLite’s hashed lexical fallback is not contextual semantic retrieval.
-- Production deployment needs TLS, per-user identity/roles, rate limits, secure database permissions/migrations, retention controls, audit logs, threat modeling, and curator change control. Do not expose the development server directly to the public internet.
+- The URL model is a general UCI-data baseline, not a defence-specific classifier. Its test split is host-grouped but remains susceptible to dataset bias and drift; the raw score is not calibrated.
+- The included API rate limiter is process-local; use shared gateway controls for multiple workers. Production deployment still needs managed TLS, per-user roles, secure database permissions, retention controls, centralized audit logs, threat modeling, and curator change control. Do not expose the development server directly to the public internet.

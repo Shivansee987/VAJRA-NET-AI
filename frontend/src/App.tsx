@@ -4,12 +4,14 @@ import type { FormEvent } from "react";
 import { Link, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { Activity, ArrowRight, Check, Clock3, FileCheck2, FileText, Fingerprint, Globe2, Radar, ShieldAlert, ShieldCheck, UploadCloud } from "lucide-react";
 import { api } from "./api";
+import { AnalyticsPage, NewsVerificationPage, UnifiedReportsPage, WebsiteRiskPage } from "./AnalysisPages";
 import {
   AppShell, ButtonLink, DownloadLink, EmptyState, ErrorMessage, EvidenceCard, FileName, Loading, MetricCard, PageHeading,
   Panel, StatusBadge, StatusLegend,
 } from "./components";
 import ReferenceReview from "./ReferenceReview";
-import type { ModelStatus, ReportSummary, ReferenceRecord, VerificationReport, Verdict } from "./types";
+import NewsReview from "./NewsReview";
+import type { AnalysisHistoryRecord, AnalysisSummary, ModelStatus, ReferenceRecord, VerificationReport, Verdict } from "./types";
 
 const DashboardChart = lazy(() => import("./DashboardChart"));
 const verdicts: Verdict[] = ["Supported by Official Evidence", "Discrepancy Detected", "Insufficient Evidence"];
@@ -57,34 +59,48 @@ function Landing() {
 }
 
 function Dashboard() {
-  const [reports, setReports] = useState<ReportSummary[] | null>(null);
   const [approvedReferences, setApprovedReferences] = useState<ReferenceRecord[] | null>(null);
   const [models, setModels] = useState<ModelStatus | null>(null);
+  const [analytics, setAnalytics] = useState<AnalysisSummary | null>(null);
+  const [history, setHistory] = useState<AnalysisHistoryRecord[] | null>(null);
   const [error, setError] = useState("");
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
 
   useEffect(() => {
     api.health().then(() => setApiOnline(true)).catch((reason: Error) => { setApiOnline(false); setError(reason.message); });
-    api.reports().then(setReports).catch((reason: Error) => setError(reason.message));
     api.approvedReferences().then(setApprovedReferences).catch((reason: Error) => setError(reason.message));
     api.modelStatus().then(setModels).catch((reason: Error) => setError(reason.message));
+    api.analyticsSummary().then(setAnalytics).catch((reason: Error) => setError(reason.message));
+    api.analysisHistory().then(setHistory).catch((reason: Error) => setError(reason.message));
   }, []);
 
-  const chartData = useMemo(() => verdicts.map((verdict) => ({
-    name: verdict === "Supported by Official Evidence" ? "Supported" : verdict === "Discrepancy Detected" ? "Discrepancy" : "Insufficient",
-    reports: reports?.filter((report) => report.verdict === verdict).length ?? 0,
-    fill: verdict === "Supported by Official Evidence" ? "#8ce0b5" : verdict === "Discrepancy Detected" ? "#fb8d91" : "#f4cd76",
-  })), [reports]);
+  const chartData = useMemo(() => {
+    if (!analytics) return [];
+    return [
+      { name: "Supported", reports: (analytics.recruitment.by_verdict[verdicts[0]] ?? 0) + (analytics.news_verification.by_verdict["Supported by Evidence"] ?? 0), fill: "#8ce0b5" },
+      { name: "Discrepancy", reports: analytics.recruitment.by_verdict[verdicts[1]] ?? 0, fill: "#fb8d91" },
+      { name: "Contradicted", reports: analytics.news_verification.by_verdict["Contradicted by Evidence"] ?? 0, fill: "#fb8d91" },
+      { name: "Human review", reports: analytics.news_verification.by_verdict["Human Review Required"] ?? 0, fill: "#f4cd76" },
+      { name: "High URL risk", reports: analytics.website_risk.by_category["High Risk"] ?? 0, fill: "#fb8d91" },
+      { name: "Elevated URL risk", reports: analytics.website_risk.by_category["Elevated Risk"] ?? 0, fill: "#f4cd76" },
+      { name: "Low URL risk", reports: analytics.website_risk.by_category["Low Observed Risk"] ?? 0, fill: "#8ce0b5" },
+      { name: "Insufficient", reports: (analytics.recruitment.by_verdict[verdicts[2]] ?? 0) + (analytics.news_verification.by_verdict["Insufficient Evidence"] ?? 0) + (analytics.website_risk.by_category["Insufficient Information"] ?? 0), fill: "#f4cd76" },
+    ];
+  }, [analytics]);
 
   return <><PageHeading eyebrow="INTELLIGENCE OVERVIEW" title="Verification dashboard" description="A clear view of your document checks, report history and evidence coverage." action={<ButtonLink to="/recruitment"><UploadCloud size={15} /> Analyze document</ButtonLink>} />
     {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="mb-6 flex items-center gap-2 text-xs text-slate-500"><span className={`h-1.5 w-1.5 rounded-full ${apiOnline ? "bg-mint" : apiOnline === false ? "bg-rose-300" : "bg-amber-200"}`} />API {apiOnline ? "connected" : apiOnline === false ? "offline" : "checking"} <span className="text-slate-700">·</span> Real reports only</div>
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <MetricCard label="Recent reports" value={reports ? String(reports.length) : "—"} note="Latest saved reports (up to 100)" icon={FileText} />
-      <MetricCard label="Evidence supported" value={reports ? String(reports.filter((r) => r.verdict === verdicts[0]).length) : "—"} note="All extracted fields matched" icon={ShieldCheck} tone="mint" />
-      <MetricCard label="Discrepancies" value={reports ? String(reports.filter((r) => r.verdict === verdicts[1]).length) : "—"} note="Compared against catalog records" icon={ShieldAlert} />
+      <MetricCard label="Total submissions" value={analytics ? String(analytics.total_submissions) : "—"} note="All saved analysis modules" icon={FileText} />
+      <MetricCard label="Website risk checks" value={analytics ? String(analytics.website_risk.total) : "—"} note="Offline URL assessments" icon={Globe2} tone="mint" />
+      <MetricCard label="News claim checks" value={analytics ? String(analytics.news_verification.total) : "—"} note="Approved-source comparisons" icon={Activity} />
       <MetricCard label="Approved references" value={approvedReferences ? String(approvedReferences.length) : "—"} note="Only reviewed versions are searchable" icon={FileCheck2} tone="mint" />
     </div>
+    {analytics && <Panel className="mt-5 flex flex-wrap items-center justify-between gap-4 p-5">
+      <div><p className="text-xs font-medium text-slate-200">News evidence coverage</p><p className="mt-1 text-[10px] text-slate-500">{analytics.news_sources.approved} approved article records · {Object.entries(analytics.news_sources.by_source_type).map(([type, count]) => `${type.replaceAll("_", " ")} ${count}`).join(" · ") || "no approved article sources"}</p><p className="mt-1 text-[10px] text-slate-600">{analytics.news_sources.pending_review} article(s) and {analytics.news_sources.pending_claim_reviews} claim(s) awaiting human review.</p></div>
+      <Link to="/news-review" className="inline-flex items-center gap-2 rounded-lg border border-cyan/20 px-3 py-2 text-xs text-cyan hover:bg-cyan/[0.05]"><ShieldCheck size={14} />Open review queue</Link>
+    </Panel>}
     <Panel className="mt-5 p-5 sm:p-6">
       <div className="mb-4"><p className="text-sm font-medium text-white">Model inference status</p><p className="mt-1 text-xs text-slate-500">Unavailable pretrained models are never represented as completed AI inference.</p></div>
       {models ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -99,9 +115,9 @@ function Dashboard() {
     </Panel>
     <div className="mt-5 grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
       <Panel className="p-5 sm:p-6"><div className="flex items-start justify-between"><div><p className="text-sm font-medium text-white">Verification outcomes</p><p className="mt-1 text-xs text-slate-500">Counts from saved analysis reports</p></div><Activity size={17} className="text-cyan" /></div>
-        {reports?.length ? <div className="mt-6 h-[205px]"><Suspense fallback={<Loading label="Loading analytics…" />}><DashboardChart data={chartData} /></Suspense></div> : reports ? <EmptyState icon={Radar} title="No verification data yet" detail="Analyze a recruitment notice to populate this chart with actual results." action={<ButtonLink to="/recruitment">Start an analysis <ArrowRight size={13} /></ButtonLink>} /> : <Loading />}</Panel>
+        {analytics ? analytics.total_submissions ? <div className="mt-6 h-[205px]"><Suspense fallback={<Loading label="Loading analytics…" />}><DashboardChart data={chartData} /></Suspense></div> : <EmptyState icon={Radar} title="No verification data yet" detail="Complete an analysis to populate this chart with actual database records." action={<ButtonLink to="/recruitment">Start an analysis <ArrowRight size={13} /></ButtonLink>} /> : <Loading />}</Panel>
       <Panel className="p-5 sm:p-6"><div className="flex items-start justify-between"><div><p className="text-sm font-medium text-white">Recent analyses</p><p className="mt-1 text-xs text-slate-500">Persisted locally in your configured database</p></div><Clock3 size={17} className="text-slate-500" /></div>
-        {!reports ? <Loading /> : reports.length ? <div className="mt-4 divide-y divide-white/[0.06]">{reports.slice(0, 5).map((report) => <Link key={report.id} to={`/reports/${report.id}`} className="flex items-center justify-between gap-3 py-3 transition hover:bg-white/[0.02]"><div className="min-w-0"><p className="truncate text-xs font-medium text-slate-200">{report.recruitment_title || report.filename}</p><p className="mt-1 truncate text-[10px] text-slate-500">{report.organization || report.notification_number || "Recruitment document"} · {new Date(report.created_at).toLocaleDateString()}</p></div><StatusBadge verdict={report.verdict} /></Link>)}</div> : <EmptyState title="History is empty" detail="Completed reports will appear here." />}</Panel>
+        {!history ? <Loading /> : history.length ? <div className="mt-4 divide-y divide-white/[0.06]">{history.slice(0, 5).map((item) => <div key={`${item.kind}-${item.id}`} className="flex items-center justify-between gap-3 py-3"><Link to={item.kind === "recruitment" ? `/reports/${item.id}` : "/reports"} className="min-w-0"><p className="truncate text-xs font-medium text-slate-200">{item.title}</p><p className="mt-1 truncate text-[10px] text-slate-500">{item.kind} · {item.detail} · {new Date(item.created_at).toLocaleDateString()}</p></Link><span className="text-right text-[10px] text-slate-400">{item.status}</span></div>)}</div> : <EmptyState title="History is empty" detail="Completed reports will appear here." />}</Panel>
     </div>
     <Panel className="mt-5 flex flex-wrap items-center justify-between gap-4 p-5"><div><p className="text-xs font-medium text-slate-200">Evidence coverage matters</p><p className="mt-1 text-xs text-slate-500">No source records means every claim remains unverified. This workspace has no bundled official notices.</p></div><Link to="/about" className="inline-flex items-center gap-1.5 text-xs text-cyan hover:text-white">How verification works <ArrowRight size={13} /></Link></Panel>
   </>;
@@ -169,16 +185,6 @@ function ReportResult({ report }: { report: VerificationReport }) {
   </div>;
 }
 
-function Reports() {
-  const [reports, setReports] = useState<ReportSummary[] | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => { api.reports().then(setReports).catch((reason: Error) => setError(reason.message)); }, []);
-  return <><PageHeading eyebrow="AUDIT TRAIL" title="Reports history" description="Previously saved document analyses. Reports are stored in the database configured for this installation." action={<Link to="/recruitment" className="inline-flex items-center gap-2 rounded-lg bg-cyan px-4 py-2.5 text-xs font-semibold text-ink"><FileCheck2 size={14} />New analysis</Link>} />
-    {error && <ErrorMessage>{error}</ErrorMessage>}
-    <Panel className="overflow-hidden">{!reports ? <Loading /> : reports.length ? <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left"><thead className="border-b border-white/[0.07] bg-white/[0.015] text-[10px] uppercase tracking-wider text-slate-500"><tr><th className="px-5 py-4 font-medium">Document</th><th className="px-5 py-4 font-medium">Recruitment</th><th className="px-5 py-4 font-medium">Analyzed</th><th className="px-5 py-4 font-medium">Outcome</th><th className="px-5 py-4" /></tr></thead><tbody className="divide-y divide-white/[0.06]">{reports.map((report) => <tr key={report.id} className="transition hover:bg-white/[0.02]"><td className="max-w-[200px] px-5 py-4 text-xs text-slate-300"><FileName>{report.filename}</FileName></td><td className="px-5 py-4"><p className="text-xs text-slate-300">{report.recruitment_title || "—"}</p><p className="mt-1 text-[10px] text-slate-500">{report.organization || report.notification_number || "Details not extracted"}</p></td><td className="px-5 py-4 text-xs text-slate-500">{new Date(report.created_at).toLocaleString()}</td><td className="px-5 py-4"><StatusBadge verdict={report.verdict} /></td><td className="px-5 py-4"><Link className="text-xs text-cyan hover:text-white" to={`/reports/${report.id}`}>Open</Link></td></tr>)}</tbody></table></div> : <EmptyState title="No saved reports" detail="Once you analyze a PDF, its evidence report will appear in this history." action={<ButtonLink to="/recruitment">Analyze a PDF <ArrowRight size={13} /></ButtonLink>} />}</Panel>
-  </>;
-}
-
 function ReportDetail() {
   const { id = "" } = useParams();
   const [report, setReport] = useState<VerificationReport | null>(null);
@@ -216,8 +222,12 @@ export default function App() {
     <Route path="/" element={<Landing />} />
     <Route path="/dashboard" element={<AppShell><Dashboard /></AppShell>} />
     <Route path="/recruitment" element={<AppShell><Recruitment /></AppShell>} />
+    <Route path="/website-risk" element={<AppShell><WebsiteRiskPage /></AppShell>} />
+    <Route path="/news" element={<AppShell><NewsVerificationPage /></AppShell>} />
+    <Route path="/analytics" element={<AppShell><AnalyticsPage /></AppShell>} />
     <Route path="/references" element={<AppShell><ReferenceReview /></AppShell>} />
-    <Route path="/reports" element={<AppShell><Reports /></AppShell>} />
+    <Route path="/news-review" element={<AppShell><NewsReview /></AppShell>} />
+    <Route path="/reports" element={<AppShell><UnifiedReportsPage /></AppShell>} />
     <Route path="/reports/:id" element={<AppShell><ReportDetail /></AppShell>} />
     <Route path="/about" element={<AppShell><About /></AppShell>} />
     <Route path="*" element={<AppShell><NotFound /></AppShell>} />

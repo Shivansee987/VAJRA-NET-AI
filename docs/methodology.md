@@ -41,6 +41,14 @@ If weights are unavailable, unresolved claims stay insufficient. Direct exact no
 
 The app does not call an LLM. It retrieves passages from approved references, compares structured fields/NLI outputs, and composes deterministic explanation templates. Every comparison citation includes its exact approved version, source URL, PDF hash, page and excerpt. If no approved passage exists, no citation or fact is generated and the result communicates uncertainty.
 
+## Offline URL risk baseline
+
+The website-risk endpoint parses submitted URL text without HTTP requests or DNS. Sixteen normalized URL/domain features feed transparent rule indicators and a points-based category. A separately displayed optional Logistic Regression model is trained from the UCI PhiUSIIL URL CSV after exact-normalized duplicate removal and hostname-grouped train/test splitting. Its raw score is not calibrated; the model cannot determine ownership, page behavior, official affiliation, or safety. See the [dataset provenance, reproduction steps, and measured split metrics](dataset-url-risk.md).
+
+## News claim workflow
+
+Input is bounded and split into sentence-level claims. Each claim searches only approved reference chunks, retaining the exact cited source/version/page/hash. Local NLI maps entailment to supported, contradiction to contradicted, and neutral/unavailable to insufficient; mixed evidence is insufficient. NER entities are suggestions and do not determine the verdict. Missing source coverage never implies falsity.
+
 ## Model loading and privacy
 
 AI libraries are optional in `backend/requirements-ai.txt` because PyTorch/model weights are large. `AI_MODELS_LOCAL_ONLY=true` prevents automatic checkpoint downloads during API use; `scripts.cache_models` downloads pinned snapshots into `MODEL_CACHE_DIR` (default `~/.cache/vajra-net-ai/models`) outside the repository and records each resolved revision. The CPU requirements cap Torch below 2.16 because the installed 2.16 wheel removed a JIT API required by the selected DeBERTa implementation. Review model cards/licenses and institutional policy before use. Uploaded recruitment PDFs are not persisted; curator-supplied reference PDFs are persisted in the configured database. No API key is required for model calls and no LLM key is stored.
@@ -49,6 +57,7 @@ AI libraries are optional in `backend/requirements-ai.txt` because PyTorch/model
 
 - **Tested:** The cached MiniLM embedder returns normalized 384-dimensional vectors; DeBERTa NLI ran real supported/contradicted/neutral examples; BERT NER returned an organization suggestion. All checkpoint revisions are recorded by the cache helper. Backend and frontend validation results are reported with the run; synthetic inference metrics are stored separately and must not be presented as real-world accuracy.
 - **Not established:** scanned-PDF OCR with a local Tesseract binary, PostgreSQL runtime/HNSW behavior, official-source ownership, calibration, or real-world accuracy.
+- **URL baseline:** the UCI host-grouped test split was measured, but it is general-domain data and does not establish defence-recruitment performance or temporal robustness.
 - **No model accuracy or real-world performance is asserted.** Synthetic fixture scores establish only measured behavior on those fixtures.
 
 See the [evaluation guide](evaluation.md) for a labeled-dataset contract and metric definitions.
