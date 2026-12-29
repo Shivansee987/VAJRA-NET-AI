@@ -1,0 +1,21 @@
+{
+  "_template_notice": "EMPTY PROVENANCE MANIFEST TEMPLATE — no real source entries included.",
+  "manifest_version": "1.0",
+  "dataset_split": "<dev | test>",
+  "created_at_utc": null,
+  "curator_notes": "",
+  "sources": [
+    {
+      "source_id": "<opaque-source-id>",
+      "authority": "<issuing-authority-name>",
+      "source_url": "<canonical-public-https-url>",
+      "source_type": "<official_statement | independent_reporting>",
+      "terms_url": "<https-url-to-reviewed-reuse-policy>",
+      "publication_timestamp_utc": null,
+      "retrieval_timestamp_utc": null,
+      "content_sha256": "<64-char-hex-sha256-of-title-newline-excerpt>",
+      "correction_status": "<none_known | corrected | retracted | unknown>",
+      "access_verified_manually": false
+    }
+  ]
+}

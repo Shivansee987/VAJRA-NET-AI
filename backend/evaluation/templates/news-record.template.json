@@ -1,0 +1,16 @@
+{
+  "_template_notice": "SCHEMA TEMPLATE ONLY — replace with independently annotated, adjudicated records before placing in a JSONL file. Do not pass this template file to evaluate_news.py.",
+  "record_id": "<unique-opaque-id>",
+  "category": "<genuine_evidence | synthetic_alteration | unverified_claim>",
+  "expected_verdict": "<supported | contradicted | insufficient | human_review_required>",
+  "predicted_verdict": "<supported | contradicted | insufficient | human_review_required>",
+  "relevant_source_ids": ["<source-id-from-provenance-manifest>"],
+  "retrieved_source_ids": ["<source-id-returned-by-retrieval>"],
+  "cited_source_ids": ["<source-id-cited-in-report>"],
+  "valid_citation_source_ids": ["<source-id-verified-verbatim-by-human>"],
+  "expected_abstention": false,
+  "predicted_abstention": false,
+  "expected_temporal_consistent": null,
+  "predicted_temporal_consistent": null,
+  "latency_ms": null
+}

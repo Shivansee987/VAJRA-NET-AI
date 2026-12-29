@@ -1,0 +1,1 @@
+record_id,split_id,category,claim_text,event_date,source_ids,publication_timestamp_utc,annotator_1_label,annotator_1_notes,annotator_2_label,annotator_2_notes,disagreement,adjudicated_label,adjudication_rationale,citation_verified,reviewer_signoff_date
