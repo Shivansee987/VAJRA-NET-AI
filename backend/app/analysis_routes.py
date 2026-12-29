@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import (
     NewsClaimReview,
+    NewsDiscoveryCandidate,
     NewsEvidenceArticle,
     NewsVerificationReport,
     ReferenceVersion,
@@ -304,6 +305,10 @@ def analytics_summary(db: Session = Depends(get_db)):
             "pending_claim_reviews": int(db.scalar(
                 select(func.count()).select_from(NewsClaimReview)
                 .where(NewsClaimReview.review_status == "pending")
+            ) or 0),
+            "pending_discovery_candidates": int(db.scalar(
+                select(func.count()).select_from(NewsDiscoveryCandidate)
+                .where(NewsDiscoveryCandidate.review_status == "pending")
             ) or 0),
         },
         "approved_evidence_sources": {

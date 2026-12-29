@@ -344,7 +344,7 @@ export function AnalyticsPage() {
         <MetricCard label="News claims" value={String(summary.news_verification.total)} note="Evidence-based claim reports" icon={ShieldAlert} />
       </div>
       <Panel className="mt-5 flex flex-wrap items-center justify-between gap-4 p-5">
-        <div><p className="text-sm font-medium text-white">Approved news-source coverage</p><p className="mt-1 text-xs text-slate-500">{summary.news_sources.approved} approved article(s) across {Object.keys(summary.news_sources.by_source_type).length} source class(es); {summary.news_sources.pending_review} awaiting source review.</p><p className="mt-1 text-[10px] text-slate-600">Open claim-review requests: {summary.news_sources.pending_claim_reviews}. All values are database counts.</p></div>
+        <div><p className="text-sm font-medium text-white">Approved news-source coverage</p><p className="mt-1 text-xs text-slate-500">{summary.news_sources.approved} approved article(s) across {Object.keys(summary.news_sources.by_source_type).length} source class(es); {summary.news_sources.pending_review} awaiting source review.</p><p className="mt-1 text-[10px] text-slate-600">Open claim-review requests: {summary.news_sources.pending_claim_reviews} · Pending discovery candidates: {summary.news_sources.pending_discovery_candidates ?? 0}. All values are database counts.</p></div>
         <a href="/news-review" className="rounded-lg border border-cyan/20 px-3 py-2 text-xs text-cyan hover:bg-cyan/[0.05]">Review news evidence</a>
       </Panel>
       <div className="mt-5 grid gap-5 xl:grid-cols-2">

@@ -1,7 +1,7 @@
 import type {
-  AnalysisHistoryRecord, AnalysisSummary, AuditHistoryEntry, ModelStatus, NewsReportClaimReview,
-  NewsVerificationReport, ReferenceRecord, NewsArticle, NewsFeed, NewsReviewQueueItem,
-  ReportSummary, VerificationReport, WebsiteRiskReport,
+  AnalysisHistoryRecord, AnalysisSummary, AuditHistoryEntry, ModelStatus, NewsDiscoveryCandidate,
+  NewsReportClaimReview, NewsVerificationReport, ReferenceRecord, NewsArticle, NewsFeed,
+  NewsReviewQueueItem, ReportSummary, VerificationReport, WebsiteRiskReport,
 } from "./types";
 
 const defaultApiBase = import.meta.env.DEV ? "http://127.0.0.1:8000/api" : "/api";
@@ -142,15 +142,49 @@ export const api = {
     request<{
       source_id: string;
       retrieved_items: number;
+      discovery_items?: number;
       inserted: number;
       duplicates: number;
       pending_review: number;
+      discovery_inserted?: number;
+      discovery_duplicates?: number;
       skipped_missing_excerpt?: number;
       skipped_invalid_url?: number;
+      skipped_incomplete?: number;
       warning?: string | null;
     }>(
       `/news/feeds/${encodeURIComponent(feedId)}/ingest`,
       { method: "POST", headers: { Authorization: `Bearer ${key}` } },
+    ),
+  newsDiscoveryQueue: (key: string) => request<NewsDiscoveryCandidate[]>("/news/discovery-queue", {
+    headers: { Authorization: `Bearer ${key}` },
+  }),
+  enrichNewsDiscovery: (
+    key: string,
+    candidateId: string,
+    payload: {
+      content: string;
+      title?: string;
+      publication_timestamp?: string | null;
+      source_type?: NewsArticle["source_type"];
+      review_notes?: string;
+    },
+  ) => request<{ candidate: NewsDiscoveryCandidate; article: NewsArticle }>(
+    `/news/discovery/${encodeURIComponent(candidateId)}/enrich`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  ),
+  dismissNewsDiscovery: (key: string, candidateId: string, reviewNotes: string) =>
+    request<NewsDiscoveryCandidate>(
+      `/news/discovery/${encodeURIComponent(candidateId)}/dismiss`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ review_notes: reviewNotes }),
+      },
     ),
   ingestNewsArticle: (key: string, article: Record<string, unknown>) =>
     request<NewsArticle>("/news/articles", {

@@ -150,3 +150,21 @@ class NewsClaimReviewDecision(BaseModel):
 
     decision: Literal["supported", "contradicted", "insufficient", "needs_more_evidence"]
     review_notes: str = Field(min_length=10, max_length=2000)
+
+
+class NewsDiscoveryEnrichment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    content: str = Field(min_length=3, max_length=4000)
+    title: str | None = Field(default=None, min_length=3, max_length=1000)
+    publication_timestamp: datetime | None = None
+    source_type: Literal[
+        "official_statement", "independent_reporting", "opinion", "unverified_claim"
+    ] | None = None
+    review_notes: str | None = Field(default=None, max_length=2000)
+
+
+class NewsDiscoveryDismiss(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    review_notes: str = Field(min_length=5, max_length=2000)

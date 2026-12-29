@@ -1,9 +1,9 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { CheckCircle2, Clock3, FileText, RefreshCw, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Clock3, ExternalLink, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api } from "./api";
 import { ButtonLink, EmptyState, ErrorMessage, PageHeading, Panel } from "./components";
-import type { NewsArticle, NewsFeed, NewsReviewQueueItem } from "./types";
+import type { NewsArticle, NewsDiscoveryCandidate, NewsFeed, NewsReviewQueueItem } from "./types";
 
 const fieldClass = "mt-1.5 w-full rounded-lg border border-white/10 bg-[#07131e] px-3 py-2.5 text-xs text-slate-200 placeholder:text-slate-600 focus:border-cyan/40 focus:outline-none";
 const curatorKeyHelp = "The key stays in this page's memory and is sent only to curator-protected API routes.";
@@ -18,6 +18,7 @@ type ClaimDecision = "supported" | "contradicted" | "insufficient" | "needs_more
 export default function NewsReview() {
   const [key, setKey] = useState("");
   const [articles, setArticles] = useState<NewsArticle[] | null>(null);
+  const [discoveries, setDiscoveries] = useState<NewsDiscoveryCandidate[] | null>(null);
   const [approvedArticles, setApprovedArticles] = useState<NewsArticle[] | null>(null);
   const [claims, setClaims] = useState<NewsReviewQueueItem[] | null>(null);
   const [completedClaims, setCompletedClaims] = useState<NewsReviewQueueItem[] | null>(null);
@@ -26,6 +27,10 @@ export default function NewsReview() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyId, setBusyId] = useState("");
+  const [discoveryExcerpts, setDiscoveryExcerpts] = useState<Record<string, string>>({});
+  const [discoveryDates, setDiscoveryDates] = useState<Record<string, string>>({});
+  const [discoveryTypes, setDiscoveryTypes] = useState<Record<string, NewsArticle["source_type"]>>({});
+  const [discoveryNotes, setDiscoveryNotes] = useState<Record<string, string>>({});
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [sourceTypes, setSourceTypes] = useState<Record<string, NewsArticle["source_type"]>>({});
   const [correctionStatuses, setCorrectionStatuses] = useState<Record<string, NewsArticle["correction_status"]>>({});
@@ -44,12 +49,14 @@ export default function NewsReview() {
     if (!preserveNotice) setNotice("");
     setBusy(true);
     try {
-      const [pendingArticles, pendingClaims, finishedClaims, currentApprovedArticles] = await Promise.all([
+      const [pendingDiscoveries, pendingArticles, pendingClaims, finishedClaims, currentApprovedArticles] = await Promise.all([
+        api.newsDiscoveryQueue(key),
         api.newsArticleQueue(key),
         api.newsClaimReviewQueue(key),
         api.completedNewsClaimReviews(key),
         api.approvedNewsArticles(),
       ]);
+      setDiscoveries(pendingDiscoveries);
       setArticles(pendingArticles);
       setClaims(pendingClaims);
       setCompletedClaims(finishedClaims);
@@ -87,11 +94,50 @@ export default function NewsReview() {
     setBusyId(feed.id); setError(""); setNotice("");
     try {
       const result = await api.ingestNewsFeed(key, feed.id);
+      const discoveryPart = (result.discovery_inserted ?? 0) > 0 || (result.discovery_duplicates ?? 0) > 0
+        ? ` Discovery queue: ${result.discovery_inserted ?? 0} new, ${result.discovery_duplicates ?? 0} duplicate(s).`
+        : "";
       const warningSuffix = result.warning ? ` Note: ${result.warning}` : "";
-      setNotice(`${feed.name}: retrieved ${result.retrieved_items}; added ${result.inserted} pending item(s); ${result.duplicates} duplicate(s).${warningSuffix}`);
+      setNotice(`${feed.name}: retrieved ${result.retrieved_items}; added ${result.inserted} pending article(s); ${result.duplicates} duplicate(s).${discoveryPart}${warningSuffix}`);
       await loadQueue(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `Could not retrieve ${feed.name}.`);
+    } finally { setBusyId(""); }
+  }
+
+  async function enrichDiscovery(candidate: NewsDiscoveryCandidate) {
+    const excerpt = (discoveryExcerpts[candidate.id] ?? "").trim();
+    if (excerpt.length < 3) return;
+    setBusyId(candidate.id); setError(""); setNotice("");
+    try {
+      const dateValue = discoveryDates[candidate.id];
+      const result = await api.enrichNewsDiscovery(key, candidate.id, {
+        content: excerpt,
+        source_type: discoveryTypes[candidate.id] ?? candidate.source_type,
+        publication_timestamp: dateValue ? new Date(dateValue).toISOString() : null,
+        review_notes: (discoveryNotes[candidate.id] ?? "").trim() || undefined,
+      });
+      setDiscoveryExcerpts((prev) => ({ ...prev, [candidate.id]: "" }));
+      setDiscoveryDates((prev) => ({ ...prev, [candidate.id]: "" }));
+      setDiscoveryNotes((prev) => ({ ...prev, [candidate.id]: "" }));
+      setNotice(`Enriched "${result.article.title}" into Pending source review. It still requires human approval before entering claim verification.`);
+      await loadQueue(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not enrich discovery candidate.");
+    } finally { setBusyId(""); }
+  }
+
+  async function dismissDiscovery(candidate: NewsDiscoveryCandidate) {
+    const notes = (discoveryNotes[candidate.id] ?? "").trim();
+    if (notes.length < 5) return;
+    setBusyId(candidate.id); setError(""); setNotice("");
+    try {
+      await api.dismissNewsDiscovery(key, candidate.id, notes);
+      setDiscoveryNotes((prev) => ({ ...prev, [candidate.id]: "" }));
+      setNotice(`Dismissed discovery candidate "${candidate.title}".`);
+      await loadQueue(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not dismiss discovery candidate.");
     } finally { setBusyId(""); }
   }
 
@@ -180,8 +226,37 @@ export default function NewsReview() {
       <div className="space-y-5">
         <Panel className="p-5">
           <p className="text-sm font-medium text-white">Configured public feeds</p>
-          <p className="mt-1 text-xs leading-5 text-slate-500">The server configuration is empty by default. Each fetch stores feed metadata/excerpts as pending; it does not visit linked article pages.</p>
+          <p className="mt-1 text-xs leading-5 text-slate-500">The server configuration is empty by default. Each fetch stores feed excerpts as pending articles and headline-only entries in the News Discovery Queue; it never visits linked article pages.</p>
           {feeds === null ? <p className="mt-3 text-xs text-slate-600">Load curator data to view configured feeds.</p> : feeds.length ? <div className="mt-3 space-y-2">{feeds.map((feed) => <div key={feed.id} className="rounded-lg border border-white/[0.06] p-3"><p className="text-xs font-medium text-slate-200">{feed.name} · {feed.source_type.replaceAll("_", " ")}</p><a href={feed.url} target="_blank" rel="noreferrer" className="mt-1 block break-all text-[10px] text-cyan">{feed.url}</a>{feed.terms_url && <a href={feed.terms_url} target="_blank" rel="noreferrer" className="mt-1 block text-[10px] text-slate-500">Feed terms</a>}<button type="button" disabled={!key || busyId === feed.id} onClick={() => ingestFeed(feed)} className="mt-3 rounded-lg bg-cyan px-3 py-2 text-[10px] font-semibold text-ink disabled:opacity-40">{busyId === feed.id ? "Fetching…" : "Fetch feed to pending queue"}</button></div>)}</div> : <EmptyState title="No feed source is configured" detail="Configure NEWS_FEED_SOURCES_JSON and NEWS_FEED_ALLOWED_HOSTS on the backend; a source is never inferred or invented." />}
+        </Panel>
+        <Panel className="p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium text-white">News Discovery Queue</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Headline-only feed candidates (never used as evidence). Open the original official URL manually, paste only a permitted excerpt, and send it to Pending source review for human approval.</p>
+            </div>
+            <Clock3 size={16} className="shrink-0 text-amber-200" />
+          </div>
+          {discoveries === null ? <EmptyState title="Load the discovery queue" detail="Headline-only RSS items (such as PIB releases) wait here with original URLs and discovery timestamps." /> : discoveries.length ? <div className="max-h-[540px] space-y-3 overflow-y-auto pr-1">{discoveries.map((candidate) => (
+            <div key={candidate.id} className="rounded-lg border border-amber-200/15 bg-amber-100/[0.015] p-3.5">
+              <div className="flex flex-wrap justify-between gap-2">
+                <p className="text-xs font-medium leading-5 text-slate-200">{candidate.title}</p>
+                <span className="shrink-0 rounded-full border border-amber-200/20 bg-amber-100/[0.05] px-2 py-0.5 text-[10px] text-amber-200">{candidate.review_status} · discovery only</span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">{candidate.source_name} ({candidate.feed_id}) · discovered {new Date(candidate.discovered_at).toLocaleString()} · published {candidate.publication_timestamp ? new Date(candidate.publication_timestamp).toLocaleString() : "not supplied"}</p>
+              <a href={candidate.source_url} target="_blank" rel="noreferrer" className="mt-1.5 inline-flex items-center gap-1 break-all text-[10px] text-cyan hover:text-white">Open official source manually <ExternalLink size={11} /></a>
+              <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                <label className="text-[10px] text-slate-500">Source class<select value={discoveryTypes[candidate.id] ?? candidate.source_type} onChange={(event) => setDiscoveryTypes({ ...discoveryTypes, [candidate.id]: event.target.value as NewsArticle["source_type"] })} className={fieldClass}>{classifications.map((type) => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}</select></label>
+                <label className="text-[10px] text-slate-500">Publication date (optional)<input type="datetime-local" value={discoveryDates[candidate.id] ?? ""} onChange={(event) => setDiscoveryDates({ ...discoveryDates, [candidate.id]: event.target.value })} className={fieldClass} /></label>
+              </div>
+              <label className="mt-2 block text-[10px] text-slate-500">Permitted excerpt (max 4,000 chars)<textarea rows={3} maxLength={4000} value={discoveryExcerpts[candidate.id] ?? ""} onChange={(event) => setDiscoveryExcerpts({ ...discoveryExcerpts, [candidate.id]: event.target.value })} placeholder="Paste a permitted excerpt after manually reviewing the official URL…" className={fieldClass} /></label>
+              <input type="text" maxLength={2000} value={discoveryNotes[candidate.id] ?? ""} onChange={(event) => setDiscoveryNotes({ ...discoveryNotes, [candidate.id]: event.target.value })} placeholder="Optional note (required, min 5 chars, if dismissing)" className={fieldClass} />
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <button type="button" disabled={!key || (discoveryExcerpts[candidate.id] ?? "").trim().length < 3 || busyId === candidate.id} onClick={() => enrichDiscovery(candidate)} className="inline-flex items-center gap-1.5 rounded-lg bg-cyan px-3 py-2 text-[10px] font-semibold text-ink disabled:opacity-40"><FileText size={12} />{busyId === candidate.id ? "Saving…" : "Add excerpt to pending review"}</button>
+                <button type="button" disabled={!key || (discoveryNotes[candidate.id] ?? "").trim().length < 5 || busyId === candidate.id} onClick={() => dismissDiscovery(candidate)} className="rounded-lg border border-white/10 px-3 py-2 text-[10px] text-slate-400 hover:text-rose-200 disabled:opacity-40">Dismiss</button>
+              </div>
+            </div>
+          ))}</div> : <EmptyState title="No pending discovery candidates" detail="Fetch a configured headline-only feed (such as PIB) to populate discovery candidates here." />}
         </Panel>
         <Panel className="p-5">
           <p className="text-sm font-medium text-white">Manual article evidence</p>

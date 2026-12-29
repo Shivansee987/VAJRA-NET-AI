@@ -7,13 +7,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import AuditEvent, NewsClaimReview, NewsEvidenceArticle, NewsVerificationReport
+from app.models import (
+    AuditEvent,
+    NewsClaimReview,
+    NewsDiscoveryCandidate,
+    NewsEvidenceArticle,
+    NewsVerificationReport,
+)
 from app.schemas import (
     NewsArticleDecision,
     NewsArticleReReview,
     NewsArticleSubmission,
     NewsClaimReviewDecision,
     NewsClaimReviewRequest,
+    NewsDiscoveryDismiss,
+    NewsDiscoveryEnrichment,
 )
 from app.security import Curator
 from app.services.audit import record_audit_event
@@ -21,7 +29,7 @@ from app.services.news_feeds import (
     FeedConfigurationError,
     FeedFetchError,
     configured_feed_sources,
-    fetch_configured_feed_with_stats,
+    fetch_configured_feed_entries,
 )
 
 router = APIRouter()
@@ -122,6 +130,70 @@ def ingest_manual_news_article(
     return _article_summary(record)
 
 
+def _discovery_summary(record: NewsDiscoveryCandidate) -> dict:
+    return {
+        "id": record.id,
+        "feed_id": record.feed_id,
+        "source_name": record.source_name,
+        "source_type": record.source_type,
+        "source_url": record.source_url,
+        "title": record.title,
+        "discovery_hash": record.discovery_hash,
+        "publication_timestamp": record.publication_timestamp,
+        "discovered_at": record.discovered_at,
+        "review_status": record.review_status,
+        "evidence_article_id": record.evidence_article_id,
+        "reviewed_by": record.reviewed_by,
+        "review_notes": record.review_notes,
+        "reviewed_at": record.reviewed_at,
+    }
+
+
+def _persist_discovery_candidates(db: Session, candidates: list[dict]) -> dict:
+    inserted = 0
+    duplicates = 0
+    seen_hashes: set[str] = set()
+    now = datetime.now(timezone.utc)
+    try:
+        for candidate in candidates:
+            discovery_hash = candidate["discovery_hash"]
+            if discovery_hash in seen_hashes or db.scalar(
+                select(NewsDiscoveryCandidate.id).where(
+                    NewsDiscoveryCandidate.discovery_hash == discovery_hash
+                )
+            ):
+                duplicates += 1
+                seen_hashes.add(discovery_hash)
+                continue
+            seen_hashes.add(discovery_hash)
+            record = NewsDiscoveryCandidate(
+                **candidate,
+                discovered_at=now,
+                review_status="pending",
+            )
+            db.add(record)
+            db.flush()
+            record_audit_event(
+                db,
+                "news.discovery.ingested",
+                target_id=record.id,
+                details={
+                    "feed_id": record.feed_id,
+                    "source_type": record.source_type,
+                    "discovery_hash": record.discovery_hash,
+                },
+            )
+            inserted += 1
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A matching discovery candidate was ingested concurrently.",
+        ) from error
+    return {"discovery_inserted": inserted, "discovery_duplicates": duplicates}
+
+
 @router.post("/news/feeds/{feed_id}/ingest")
 def ingest_configured_news_feed(
     feed_id: str,
@@ -136,7 +208,7 @@ def ingest_configured_news_feed(
     if source is None:
         raise HTTPException(status_code=404, detail="No configured news feed matches this ID.")
     try:
-        articles, stats = fetch_configured_feed_with_stats(source)
+        articles, discovery_candidates, stats = fetch_configured_feed_entries(source)
     except FeedConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except FeedFetchError as error:
@@ -148,23 +220,168 @@ def ingest_configured_news_feed(
             for item in articles
         ],
     )
+    discovery_result = _persist_discovery_candidates(db, discovery_candidates)
     skipped_missing_excerpt = stats.get("skipped_missing_excerpt", 0)
     warning = None
     if skipped_missing_excerpt:
         warning = (
-            f"Skipped {skipped_missing_excerpt} feed item(s) without summary/excerpt text. "
-            "Linked article pages are never fetched automatically; add a permitted excerpt manually "
-            "after reviewing the original source URL."
+            f"Queued {discovery_result['discovery_inserted']} headline-only discovery candidate(s) "
+            f"({discovery_result['discovery_duplicates']} duplicate(s)) without excerpt text. "
+            "Discovery candidates are never used as evidence and linked article pages are never "
+            "fetched automatically; open the original URL manually and add a permitted excerpt in "
+            "the News Discovery Queue before human approval."
         )
     return {
         "source_id": source.id,
         "source_name": source.name,
         "retrieved_items": len(articles),
+        "discovery_items": len(discovery_candidates),
         "skipped_missing_excerpt": skipped_missing_excerpt,
         "skipped_invalid_url": stats.get("skipped_invalid_url", 0),
+        "skipped_incomplete": stats.get("skipped_incomplete", 0),
         "warning": warning,
         **result,
+        **discovery_result,
     }
+
+
+@router.get("/news/discovery-queue")
+def news_discovery_queue(_: str = Curator, db: Session = Depends(get_db)):
+    records = db.scalars(
+        select(NewsDiscoveryCandidate)
+        .where(NewsDiscoveryCandidate.review_status == "pending")
+        .order_by(NewsDiscoveryCandidate.discovered_at.desc())
+        .limit(200)
+    ).all()
+    return [_discovery_summary(record) for record in records]
+
+
+@router.post("/news/discovery/{candidate_id}/enrich", status_code=201)
+def enrich_news_discovery_candidate(
+    candidate_id: str,
+    payload: NewsDiscoveryEnrichment,
+    _: str = Curator,
+    db: Session = Depends(get_db),
+):
+    candidate = db.get(NewsDiscoveryCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Discovery candidate was not found.")
+    if candidate.review_status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail="Only pending discovery candidates can be enriched with evidence excerpts.",
+        )
+
+    title = (payload.title or candidate.title).strip()
+    content = payload.content.strip()
+    source_type = payload.source_type or candidate.source_type
+    publication_timestamp = payload.publication_timestamp or candidate.publication_timestamp
+    if publication_timestamp:
+        publication_timestamp = (
+            publication_timestamp.replace(tzinfo=timezone.utc)
+            if publication_timestamp.tzinfo is None
+            else publication_timestamp.astimezone(timezone.utc)
+        )
+    content_hash = hashlib.sha256(f"{title}\n{content}".encode("utf-8")).hexdigest()
+    existing_article = db.scalar(
+        select(NewsEvidenceArticle.id).where(NewsEvidenceArticle.content_hash == content_hash)
+    )
+    if existing_article is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This article content is already in the evidence catalog.",
+        )
+
+    now = datetime.now(timezone.utc)
+    article = NewsEvidenceArticle(
+        source_name=candidate.source_name,
+        source_url=candidate.source_url,
+        publication_timestamp=publication_timestamp,
+        retrieval_timestamp=now,
+        title=title[:1000],
+        source_type=source_type,
+        ingestion_method="rss_discovery",
+        content_hash=content_hash,
+        content=content,
+        review_status="pending",
+        correction_status="unknown",
+    )
+    try:
+        db.add(article)
+        db.flush()
+        candidate.review_status = "enriched"
+        candidate.evidence_article_id = article.id
+        candidate.reviewed_by = "curator"
+        candidate.review_notes = payload.review_notes
+        candidate.reviewed_at = now
+        record_audit_event(
+            db,
+            "news.article.ingested",
+            target_id=article.id,
+            details={
+                "source_type": article.source_type,
+                "ingestion_method": article.ingestion_method,
+                "content_hash": article.content_hash,
+                "discovery_candidate_id": candidate.id,
+            },
+        )
+        record_audit_event(
+            db,
+            "news.discovery.enriched",
+            target_id=candidate.id,
+            details={
+                "evidence_article_id": article.id,
+                "content_hash": article.content_hash,
+                "feed_id": candidate.feed_id,
+            },
+        )
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This article content is already in the evidence catalog.",
+        ) from error
+
+    db.refresh(article)
+    db.refresh(candidate)
+    return {
+        "candidate": _discovery_summary(candidate),
+        "article": _article_summary(article),
+    }
+
+
+@router.post("/news/discovery/{candidate_id}/dismiss")
+def dismiss_news_discovery_candidate(
+    candidate_id: str,
+    payload: NewsDiscoveryDismiss,
+    _: str = Curator,
+    db: Session = Depends(get_db),
+):
+    candidate = db.get(NewsDiscoveryCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Discovery candidate was not found.")
+    if candidate.review_status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail="Only pending discovery candidates can be dismissed.",
+        )
+    candidate.review_status = "dismissed"
+    candidate.reviewed_by = "curator"
+    candidate.review_notes = payload.review_notes
+    candidate.reviewed_at = datetime.now(timezone.utc)
+    record_audit_event(
+        db,
+        "news.discovery.dismissed",
+        target_id=candidate.id,
+        details={
+            "feed_id": candidate.feed_id,
+            "discovery_hash": candidate.discovery_hash,
+        },
+    )
+    db.commit()
+    db.refresh(candidate)
+    return _discovery_summary(candidate)
 
 
 @router.get("/news/feeds")

@@ -213,11 +213,28 @@ export interface NewsArticle {
   retrieval_timestamp: string;
   title: string;
   source_type: "official_statement" | "independent_reporting" | "opinion" | "unverified_claim";
-  ingestion_method: "manual" | "rss";
+  ingestion_method: "manual" | "rss" | "rss_discovery";
   content_hash: string;
   content: string;
   review_status: "pending" | "approved" | "rejected";
   correction_status: "unknown" | "none_known" | "corrected" | "retracted";
+  review_notes: string | null;
+  reviewed_at: string | null;
+}
+
+export interface NewsDiscoveryCandidate {
+  id: string;
+  feed_id: string;
+  source_name: string;
+  source_type: "official_statement" | "independent_reporting";
+  source_url: string;
+  title: string;
+  discovery_hash: string;
+  publication_timestamp: string | null;
+  discovered_at: string;
+  review_status: "pending" | "enriched" | "dismissed";
+  evidence_article_id: string | null;
+  reviewed_by: string | null;
   review_notes: string | null;
   reviewed_at: string | null;
 }
@@ -273,6 +290,7 @@ export interface AnalysisSummary {
     pending_review: number;
     by_source_type: Record<string, number>;
     pending_claim_reviews: number;
+    pending_discovery_candidates?: number;
   };
   approved_evidence_sources: { total: number; by_authority: Record<string, number> };
   models: { url_classifier: WebsiteRiskReport["classifier_status"]; nli: ModelStatus["nli"]; ner: ModelStatus["ner"] };

@@ -77,6 +77,7 @@ async def rate_limit_middleware(request: Request, call_next):
         or path.startswith("/api/references/")
         or path == "/api/news/articles"
         or path.startswith("/api/news/feeds/")
+        or path.startswith("/api/news/discovery/")
         or path.endswith("/review-request")
     )
     if expensive_post:

@@ -157,6 +157,29 @@ class NewsEvidenceArticle(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class NewsDiscoveryCandidate(Base):
+    __tablename__ = "news_discovery_candidates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    feed_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    title: Mapped[str] = mapped_column(String(1000), nullable=False)
+    discovery_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    publication_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    discovered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+    )
+    review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    evidence_article_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("news_evidence_articles.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class NewsClaimReview(Base):
     __tablename__ = "news_claim_reviews"
     __table_args__ = (

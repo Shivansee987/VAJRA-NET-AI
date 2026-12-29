@@ -307,7 +307,7 @@ def test_configured_feed_failure_is_explicit_and_does_not_create_evidence(news_c
     def fail_fetch(_source):
         raise FeedFetchError("The configured feed returned 403; no articles were ingested.")
 
-    monkeypatch.setattr(news_routes, "fetch_configured_feed_with_stats", fail_fetch)
+    monkeypatch.setattr(news_routes, "fetch_configured_feed_entries", fail_fetch)
     response = news_client.post(
         "/api/news/feeds/official-test/ingest", headers=_curator_headers()
     )
@@ -439,8 +439,22 @@ def test_feed_ingest_route_warns_when_items_lack_excerpts(news_client, monkeypat
     monkeypatch.setattr(news_routes, "configured_feed_sources", lambda: [source])
     monkeypatch.setattr(
         news_routes,
-        "fetch_configured_feed_with_stats",
-        lambda _source: ([], {"total_entries": 20, "skipped_missing_excerpt": 20, "skipped_invalid_url": 0}),
+        "fetch_configured_feed_entries",
+        lambda _source: (
+            [],
+            [
+                {
+                    "feed_id": "pib-en",
+                    "source_name": "Press Information Bureau",
+                    "source_type": "official_statement",
+                    "source_url": "https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2356119&reg=3&lang=1",
+                    "title": "Headline only release",
+                    "discovery_hash": "a" * 64,
+                    "publication_timestamp": None,
+                }
+            ],
+            {"total_entries": 1, "discovery_candidates": 1, "skipped_missing_excerpt": 1, "skipped_invalid_url": 0},
+        ),
     )
     response = news_client.post(
         "/api/news/feeds/pib-en/ingest", headers=_curator_headers()
@@ -449,8 +463,11 @@ def test_feed_ingest_route_warns_when_items_lack_excerpts(news_client, monkeypat
     body = response.json()
     assert body["retrieved_items"] == 0
     assert body["inserted"] == 0
-    assert body["skipped_missing_excerpt"] == 20
+    assert body["discovery_inserted"] == 1
+    assert body["discovery_duplicates"] == 0
+    assert body["skipped_missing_excerpt"] == 1
     assert "never fetched automatically" in body["warning"]
+    assert "never used as evidence" in body["warning"]
 
 
 def test_unsupported_claim_with_stopword_overlap_only_returns_insufficient_evidence(news_client):
@@ -887,4 +904,202 @@ def test_relative_database_url_resolves_to_project_root_regardless_of_cwd(monkey
     assert resolve_database_url("sqlite:///:memory:") == "sqlite:///:memory:"
     absolute_url = f"sqlite:///{(Path(expected_path)).as_posix()}"
     assert resolve_database_url(absolute_url) == absolute_url
+
+
+def test_headline_only_discovery_workflow_dedup_enrichment_auth_and_approved_only(news_client, monkeypatch):
+    from app import news_routes
+    from app.services.news_feeds import parse_feed_entries
+
+    source = FeedSource(
+        id="pib-en",
+        name="Press Information Bureau (English Press Releases)",
+        url="https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3&reg=3",
+        source_type="official_statement",
+    )
+    rss_xml = (
+        b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>'
+        b"<item><title>Indigenous radar trial completed by DRDO</title>"
+        b"<link>https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=9990001&amp;reg=3&amp;lang=1</link></item>"
+        b"<item><title>Duplicate URL entry in same feed</title>"
+        b"<link>https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=9990001&amp;reg=3&amp;lang=1</link></item>"
+        b"<item><title>Release with unsafe link</title>"
+        b"<link>http://127.0.0.1/internal</link></item>"
+        b"<item><title>Release with publication date only</title>"
+        b"<link>https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=9990002&amp;reg=3&amp;lang=1</link>"
+        b"<pubDate>Tue, 29 Dec 2026 10:00:00 GMT</pubDate></item>"
+        b"</channel></rss>"
+    )
+    articles, discoveries, stats = parse_feed_entries(rss_xml, source)
+    assert articles == []
+    assert len(discoveries) == 2
+    assert stats["skipped_invalid_url"] == 1
+    assert discoveries[0]["publication_timestamp"] is None
+    assert discoveries[1]["publication_timestamp"] == datetime(2026, 12, 29, 10, tzinfo=timezone.utc)
+    assert all("content" not in item for item in discoveries)
+
+    # Authorization required for discovery queue and mutations
+    assert news_client.get("/api/news/discovery-queue").status_code == 401
+    assert (
+        news_client.post(
+            "/api/news/discovery/nonexistent/enrich",
+            json={"content": "Permitted excerpt."},
+        ).status_code
+        == 401
+    )
+    assert (
+        news_client.post(
+            "/api/news/discovery/nonexistent/dismiss",
+            json={"review_notes": "Not relevant."},
+        ).status_code
+        == 401
+    )
+
+    monkeypatch.setattr(news_routes, "configured_feed_sources", lambda: [source])
+    monkeypatch.setattr(
+        news_routes,
+        "fetch_configured_feed_entries",
+        lambda _source: (articles, discoveries, stats),
+    )
+
+    # First ingest stores 2 pending discovery candidates, 0 articles
+    first_ingest = news_client.post("/api/news/feeds/pib-en/ingest", headers=_curator_headers())
+    assert first_ingest.status_code == 200
+    assert first_ingest.json()["discovery_inserted"] == 2
+    assert first_ingest.json()["discovery_duplicates"] == 0
+    assert first_ingest.json()["inserted"] == 0
+
+    # Re-ingest deduplicates both discovery candidates
+    second_ingest = news_client.post("/api/news/feeds/pib-en/ingest", headers=_curator_headers())
+    assert second_ingest.status_code == 200
+    assert second_ingest.json()["discovery_inserted"] == 0
+    assert second_ingest.json()["discovery_duplicates"] == 2
+
+    queue = news_client.get("/api/news/discovery-queue", headers=_curator_headers()).json()
+    assert len(queue) == 2
+    assert all(item["review_status"] == "pending" for item in queue)
+    radar_candidate = next(item for item in queue if "9990001" in item["source_url"])
+    other_candidate = next(item for item in queue if "9990002" in item["source_url"])
+
+    # Headline-only discovery candidates must NEVER appear in public approved articles or verification
+    assert news_client.get("/api/news/articles").json() == []
+    before_enrich = news_client.post(
+        "/api/news/verify",
+        json={"text": "Indigenous radar trial completed by DRDO."},
+    ).json()
+    assert before_enrich["verdict"] == "Insufficient Evidence"
+    assert before_enrich["claims"][0]["evidence"] == []
+
+    # Enrich one discovery candidate with a permitted excerpt -> creates PENDING evidence article
+    enrich_resp = news_client.post(
+        f"/api/news/discovery/{radar_candidate['id']}/enrich",
+        headers=_curator_headers(),
+        json={
+            "content": "DRDO successfully completed the indigenous radar trial at Chandipur.",
+            "publication_timestamp": "2026-12-29T08:00:00Z",
+            "review_notes": "Manually reviewed original PIB URL and added permitted short excerpt.",
+        },
+    )
+    assert enrich_resp.status_code == 201
+    enriched = enrich_resp.json()
+    article = enriched["article"]
+    assert enriched["candidate"]["review_status"] == "enriched"
+    assert enriched["candidate"]["evidence_article_id"] == article["id"]
+    assert article["review_status"] == "pending"
+    assert article["correction_status"] == "unknown"
+    assert article["ingestion_method"] == "rss_discovery"
+    assert article["source_url"] == radar_candidate["source_url"]
+    assert article["publication_timestamp"].startswith("2026-12-29")
+
+    # Duplicate enrichment of already-enriched candidate is rejected (409)
+    dup_enrich = news_client.post(
+        f"/api/news/discovery/{radar_candidate['id']}/enrich",
+        headers=_curator_headers(),
+        json={"content": "Another excerpt for the same candidate."},
+    )
+    assert dup_enrich.status_code == 409
+
+    # Pending enriched article is STILL excluded from claim verification (approved-only retrieval)
+    assert news_client.get("/api/news/articles").json() == []
+    while_pending = news_client.post(
+        "/api/news/verify",
+        json={"text": "DRDO successfully completed the indigenous radar trial at Chandipur."},
+    ).json()
+    assert while_pending["verdict"] == "Insufficient Evidence"
+    assert while_pending["claims"][0]["evidence"] == []
+
+    # Approval requires valid curator token and attestations
+    assert (
+        news_client.post(
+            f"/api/news/articles/{article['id']}/decision",
+            json={
+                "decision": "approve",
+                "source_type": "official_statement",
+                "correction_status": "none_known",
+                "source_reviewed": True,
+                "public_access_confirmed": True,
+                "review_notes": "Unauthorized attempt should fail.",
+            },
+        ).status_code
+        == 401
+    )
+    assert (
+        news_client.post(
+            f"/api/news/articles/{article['id']}/decision",
+            headers=_curator_headers(),
+            json={
+                "decision": "approve",
+                "source_type": "official_statement",
+                "correction_status": "none_known",
+                "source_reviewed": False,
+                "public_access_confirmed": True,
+                "review_notes": "Missing attestation should fail.",
+            },
+        ).status_code
+        == 422
+    )
+
+    # After human curator approval with correction_status=none_known, article becomes retrievable
+    approved = news_client.post(
+        f"/api/news/articles/{article['id']}/decision",
+        headers=_curator_headers(),
+        json={
+            "decision": "approve",
+            "source_type": "official_statement",
+            "correction_status": "none_known",
+            "source_reviewed": True,
+            "public_access_confirmed": True,
+            "review_notes": "Independently verified PIB source URL, date, and correction status.",
+        },
+    )
+    assert approved.status_code == 200
+    after_approval = news_client.post(
+        "/api/news/verify",
+        json={"text": "DRDO successfully completed the indigenous radar trial at Chandipur."},
+    ).json()
+    assert after_approval["verdict"] == "Human Review Required"
+    citation = after_approval["claims"][0]["evidence"][0]["citation"]
+    assert citation["source_url"] == radar_candidate["source_url"]
+    assert citation["content_sha256"] == article["content_hash"]
+    assert citation["correction_status"] == "none_known"
+
+    # Dismissing the remaining candidate removes it from the pending discovery queue
+    dismissed = news_client.post(
+        f"/api/news/discovery/{other_candidate['id']}/dismiss",
+        headers=_curator_headers(),
+        json={"review_notes": "Outside defence verification scope."},
+    )
+    assert dismissed.status_code == 200
+    assert dismissed.json()["review_status"] == "dismissed"
+    assert news_client.get("/api/news/discovery-queue", headers=_curator_headers()).json() == []
+
+    # Verify audit trail captured discovery lifecycle events
+    with database.SessionLocal() as db:
+        actions = {event.action for event in db.query(AuditEvent).all()}
+    assert {
+        "news.discovery.ingested",
+        "news.discovery.enriched",
+        "news.discovery.dismissed",
+        "news.article.ingested",
+        "news.article.approved",
+    } <= actions
 

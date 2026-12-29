@@ -18,6 +18,7 @@ def test_initial_alembic_revision_creates_complete_schema(tmp_path, monkeypatch)
         inspector = inspect(engine)
         tables = set(inspector.get_table_names())
         article_columns = {column["name"] for column in inspector.get_columns("news_evidence_articles")}
+        discovery_columns = {column["name"] for column in inspector.get_columns("news_discovery_candidates")}
     finally:
         engine.dispose()
     assert {
@@ -28,6 +29,7 @@ def test_initial_alembic_revision_creates_complete_schema(tmp_path, monkeypatch)
         "website_risk_reports",
         "news_verification_reports",
         "news_evidence_articles",
+        "news_discovery_candidates",
         "news_claim_reviews",
         "audit_events",
     } <= tables
@@ -42,3 +44,15 @@ def test_initial_alembic_revision_creates_complete_schema(tmp_path, monkeypatch)
         "review_status",
         "correction_status",
     } <= article_columns
+    assert {
+        "feed_id",
+        "source_name",
+        "source_type",
+        "source_url",
+        "title",
+        "discovery_hash",
+        "publication_timestamp",
+        "discovered_at",
+        "review_status",
+        "evidence_article_id",
+    } <= discovery_columns

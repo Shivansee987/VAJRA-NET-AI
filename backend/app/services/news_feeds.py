@@ -143,7 +143,11 @@ def _clean_excerpt(value: str) -> str:
     return re.sub(r"\s+", " ", " ".join(extractor.parts)).strip()[:MAX_FEED_EXCERPT]
 
 
-def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict], dict[str, int]]:
+def parse_feed_entries(content: bytes, source: FeedSource) -> tuple[list[dict], list[dict], dict[str, int]]:
+    """Parse RSS/Atom XML into excerpt-bearing pending articles and headline-only discovery candidates.
+
+    Linked article pages are never fetched, and headline-only entries never contain fabricated content.
+    """
     if not content or len(content) > MAX_FEED_BYTES:
         raise FeedFetchError("Feed response was empty or exceeded the size limit.")
     normalized_content = content.lstrip(b"\xef\xbb\xbf")
@@ -170,8 +174,10 @@ def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict
     else:
         raise FeedFetchError("Feed root element must be RSS or Atom.")
 
-    articles = []
+    articles: list[dict] = []
+    discovery_candidates: list[dict] = []
     seen_hashes: set[str] = set()
+    seen_discovery_hashes: set[str] = set()
     skipped_missing_excerpt = 0
     skipped_invalid_url = 0
     skipped_incomplete = 0
@@ -182,13 +188,29 @@ def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict
         if not title or not link:
             skipped_incomplete += 1
             continue
-        if not excerpt:
-            skipped_missing_excerpt += 1
-            continue
         try:
             canonical_url = str(validate_public_https_url(HttpUrl(link)))
         except (ValueError, ValidationError):
             skipped_invalid_url += 1
+            continue
+        publication_timestamp = _parse_timestamp(
+            _tag_text(entry, "pubdate", "published", "updated", "date")
+        )
+        if not excerpt:
+            skipped_missing_excerpt += 1
+            discovery_hash = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
+            if discovery_hash in seen_discovery_hashes:
+                continue
+            seen_discovery_hashes.add(discovery_hash)
+            discovery_candidates.append({
+                "feed_id": source.id,
+                "source_name": source.name,
+                "source_type": source.source_type,
+                "source_url": canonical_url,
+                "title": title[:1000],
+                "discovery_hash": discovery_hash,
+                "publication_timestamp": publication_timestamp,
+            })
             continue
         content_hash = hashlib.sha256(f"{title}\n{excerpt}".encode("utf-8")).hexdigest()
         if content_hash in seen_hashes:
@@ -197,9 +219,7 @@ def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict
         articles.append({
             "source_name": source.name,
             "source_url": canonical_url,
-            "publication_timestamp": _parse_timestamp(
-                _tag_text(entry, "pubdate", "published", "updated", "date")
-            ),
+            "publication_timestamp": publication_timestamp,
             "title": title[:1000],
             "source_type": source.source_type,
             "ingestion_method": "rss",
@@ -208,10 +228,16 @@ def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict
         })
     stats = {
         "total_entries": min(len(entries), MAX_FEED_ITEMS),
+        "discovery_candidates": len(discovery_candidates),
         "skipped_missing_excerpt": skipped_missing_excerpt,
         "skipped_invalid_url": skipped_invalid_url,
         "skipped_incomplete": skipped_incomplete,
     }
+    return articles, discovery_candidates, stats
+
+
+def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict], dict[str, int]]:
+    articles, _, stats = parse_feed_entries(content, source)
     return articles, stats
 
 
@@ -220,7 +246,7 @@ def parse_feed(content: bytes, source: FeedSource) -> list[dict]:
     return articles
 
 
-def fetch_configured_feed_with_stats(source: FeedSource) -> tuple[list[dict], dict[str, int]]:
+def fetch_configured_feed_entries(source: FeedSource) -> tuple[list[dict], list[dict], dict[str, int]]:
     settings = get_settings()
     url = _validate_feed_url(source.url, settings.allowed_news_feed_hosts)
     deadline = monotonic() + 8.0
@@ -265,7 +291,12 @@ def fetch_configured_feed_with_stats(source: FeedSource) -> tuple[list[dict], di
         raise FeedFetchError("Configured feed retrieval timed out; no articles were ingested.") from error
     except httpx.HTTPError as error:
         raise FeedFetchError("Configured feed retrieval failed; no articles were ingested.") from error
-    return parse_feed_with_stats(b"".join(chunks), source)
+    return parse_feed_entries(b"".join(chunks), source)
+
+
+def fetch_configured_feed_with_stats(source: FeedSource) -> tuple[list[dict], dict[str, int]]:
+    articles, _, stats = fetch_configured_feed_entries(source)
+    return articles, stats
 
 
 def fetch_configured_feed(source: FeedSource) -> list[dict]:
