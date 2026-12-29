@@ -150,22 +150,26 @@ def _discovery_summary(record: NewsDiscoveryCandidate) -> dict:
 
 
 def _persist_discovery_candidates(db: Session, candidates: list[dict]) -> dict:
+    if not candidates:
+        return {"discovery_inserted": 0, "discovery_duplicates": 0}
     inserted = 0
     duplicates = 0
-    seen_hashes: set[str] = set()
+    candidate_hashes = [candidate["discovery_hash"] for candidate in candidates]
+    existing_hashes: set[str] = set(
+        db.scalars(
+            select(NewsDiscoveryCandidate.discovery_hash).where(
+                NewsDiscoveryCandidate.discovery_hash.in_(candidate_hashes)
+            )
+        ).all()
+    )
     now = datetime.now(timezone.utc)
     try:
         for candidate in candidates:
             discovery_hash = candidate["discovery_hash"]
-            if discovery_hash in seen_hashes or db.scalar(
-                select(NewsDiscoveryCandidate.id).where(
-                    NewsDiscoveryCandidate.discovery_hash == discovery_hash
-                )
-            ):
+            if discovery_hash in existing_hashes:
                 duplicates += 1
-                seen_hashes.add(discovery_hash)
                 continue
-            seen_hashes.add(discovery_hash)
+            existing_hashes.add(discovery_hash)
             record = NewsDiscoveryCandidate(
                 **candidate,
                 discovered_at=now,

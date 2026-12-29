@@ -115,3 +115,26 @@ def test_api_rate_limit_returns_429_and_retry_after(analysis_client, monkeypatch
     assert first.status_code == 200
     assert second.status_code == 429
     assert int(second.headers["Retry-After"]) > 0
+
+
+def test_security_headers_and_analytics_query_efficiency(analysis_client):
+    from sqlalchemy import event
+
+    query_count = 0
+
+    def _count_queries(*_args, **_kwargs):
+        nonlocal query_count
+        query_count += 1
+
+    event.listen(database.engine, "before_cursor_execute", _count_queries)
+    try:
+        response = analysis_client.get("/api/analytics/summary")
+    finally:
+        event.remove(database.engine, "before_cursor_execute", _count_queries)
+
+    assert response.status_code == 200
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "SAMEORIGIN"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
+    assert query_count <= 8

@@ -968,11 +968,24 @@ def test_headline_only_discovery_workflow_dedup_enrichment_auth_and_approved_onl
     assert first_ingest.json()["discovery_duplicates"] == 0
     assert first_ingest.json()["inserted"] == 0
 
-    # Re-ingest deduplicates both discovery candidates
-    second_ingest = news_client.post("/api/news/feeds/pib-en/ingest", headers=_curator_headers())
+    # Re-ingest deduplicates both discovery candidates in a single batched SELECT
+    from sqlalchemy import event
+
+    dedup_queries = 0
+
+    def _count_dedup(*_args, **_kwargs):
+        nonlocal dedup_queries
+        dedup_queries += 1
+
+    event.listen(database.engine, "before_cursor_execute", _count_dedup)
+    try:
+        second_ingest = news_client.post("/api/news/feeds/pib-en/ingest", headers=_curator_headers())
+    finally:
+        event.remove(database.engine, "before_cursor_execute", _count_dedup)
     assert second_ingest.status_code == 200
     assert second_ingest.json()["discovery_inserted"] == 0
     assert second_ingest.json()["discovery_duplicates"] == 2
+    assert dedup_queries <= 2
 
     queue = news_client.get("/api/news/discovery-queue", headers=_curator_headers()).json()
     assert len(queue) == 2

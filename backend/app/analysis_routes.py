@@ -249,31 +249,35 @@ def download_news_pdf(report_id: str, db: Session = Depends(get_db)):
     )
 
 
-def _count(db: Session, model) -> int:
-    return int(db.scalar(select(func.count()).select_from(model)) or 0)
-
-
-def _group_counts(db: Session, model, column) -> dict[str, int]:
-    return {
-        str(key): int(count)
-        for key, count in db.execute(
-            select(column, func.count()).select_from(model).group_by(column)
-        ).all()
-        if key is not None
-    }
+def _group_counts_and_total(db: Session, column) -> tuple[dict[str, int], int]:
+    rows = db.execute(select(column, func.count()).group_by(column)).all()
+    grouped: dict[str, int] = {}
+    total = 0
+    for key, count in rows:
+        value = int(count)
+        total += value
+        if key is not None:
+            grouped[str(key)] = value
+    return grouped, total
 
 
 @router.get("/analytics/summary")
 def analytics_summary(db: Session = Depends(get_db)):
-    recruitment = _group_counts(db, VerificationReport, VerificationReport.verdict)
-    website = _group_counts(db, WebsiteRiskReport, WebsiteRiskReport.risk_category)
-    news = _group_counts(db, NewsVerificationReport, NewsVerificationReport.verdict)
-    approved_source_rows = db.scalars(
-        select(ReferenceVersion).where(ReferenceVersion.review_status == "approved")
-    ).all()
-    approved_sources = {}
-    for item in approved_source_rows:
-        approved_sources[item.authority] = approved_sources.get(item.authority, 0) + 1
+    recruitment, recruitment_total = _group_counts_and_total(db, VerificationReport.verdict)
+    website, website_total = _group_counts_and_total(db, WebsiteRiskReport.risk_category)
+    news, news_total = _group_counts_and_total(db, NewsVerificationReport.verdict)
+    approved_sources = {
+        str(authority): int(count)
+        for authority, count in db.execute(
+            select(ReferenceVersion.authority, func.count())
+            .where(ReferenceVersion.review_status == "approved")
+            .group_by(ReferenceVersion.authority)
+        ).all()
+        if authority is not None
+    }
+    article_status_counts, articles_total = _group_counts_and_total(
+        db, NewsEvidenceArticle.review_status
+    )
     article_source_types = {
         str(key): int(count)
         for key, count in db.execute(
@@ -281,26 +285,17 @@ def analytics_summary(db: Session = Depends(get_db)):
             .where(NewsEvidenceArticle.review_status == "approved")
             .group_by(NewsEvidenceArticle.source_type)
         ).all()
+        if key is not None
     }
     return {
-        "total_submissions": (
-            _count(db, VerificationReport)
-            + _count(db, WebsiteRiskReport)
-            + _count(db, NewsVerificationReport)
-        ),
-        "recruitment": {"total": _count(db, VerificationReport), "by_verdict": recruitment},
-        "website_risk": {"total": _count(db, WebsiteRiskReport), "by_category": website},
-        "news_verification": {"total": _count(db, NewsVerificationReport), "by_verdict": news},
+        "total_submissions": recruitment_total + website_total + news_total,
+        "recruitment": {"total": recruitment_total, "by_verdict": recruitment},
+        "website_risk": {"total": website_total, "by_category": website},
+        "news_verification": {"total": news_total, "by_verdict": news},
         "news_sources": {
-            "total": _count(db, NewsEvidenceArticle),
-            "approved": int(db.scalar(
-                select(func.count()).select_from(NewsEvidenceArticle)
-                .where(NewsEvidenceArticle.review_status == "approved")
-            ) or 0),
-            "pending_review": int(db.scalar(
-                select(func.count()).select_from(NewsEvidenceArticle)
-                .where(NewsEvidenceArticle.review_status == "pending")
-            ) or 0),
+            "total": articles_total,
+            "approved": article_status_counts.get("approved", 0),
+            "pending_review": article_status_counts.get("pending", 0),
             "by_source_type": article_source_types,
             "pending_claim_reviews": int(db.scalar(
                 select(func.count()).select_from(NewsClaimReview)

@@ -42,6 +42,18 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 app.middleware("http")(rate_limit_middleware)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
+
+
 app.include_router(router, prefix="/api")
 app.include_router(reference_router, prefix="/api")
 app.include_router(analysis_router, prefix="/api")
