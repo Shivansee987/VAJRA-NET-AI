@@ -1,5 +1,6 @@
 import re
 from datetime import datetime, timezone
+from time import perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -20,8 +21,9 @@ from app.services.audit import record_audit_event
 from app.services.ner import extract_named_entities, ner_status
 from app.services.nli import nli_status
 from app.services.report_pdf import create_pdf_report
+from app.services.text_segmentation import split_sentences
 from app.services.url_risk import analyze_url, url_classifier_status
-from app.services.verification import verify_claim
+from app.services.verification import verify_claims_batch
 
 
 router = APIRouter()
@@ -40,11 +42,7 @@ def _pdf_response(contents: bytes, filename: str) -> Response:
 
 
 def _news_claims(text: str) -> list[str]:
-    claims = [
-        re.sub(r"\s+", " ", item).strip()
-        for item in re.split(r"(?<=[.!?])\s+|[\r\n]+", text)
-        if item.strip()
-    ]
+    claims = split_sentences(text)
     if not claims:
         raise HTTPException(status_code=422, detail="No claim text could be extracted.")
     if len(claims) > 10:
@@ -130,11 +128,11 @@ def download_website_risk_pdf(report_id: str, db: Session = Depends(get_db)):
 
 @router.post("/news/verify")
 def verify_news_claim(request: NewsVerificationRequest, db: Session = Depends(get_db)):
+    started = perf_counter()
     claims = _news_claims(request.text)
-    assessments = [
-        verify_claim(db, claim, top_k=request.top_k, include_news_articles=True)
-        for claim in claims
-    ]
+    assessments = verify_claims_batch(
+        db, claims, top_k=request.top_k, include_news_articles=True
+    )
     verdicts = [result["verdict"] for result in assessments]
     if verdicts and all(verdict == "supported" for verdict in verdicts):
         verdict = "Supported by Evidence"
@@ -162,6 +160,7 @@ def verify_news_claim(request: NewsVerificationRequest, db: Session = Depends(ge
             "multiple independent source domains and human review are required where noted."
         ),
         "analyzed_at": datetime.now(timezone.utc).isoformat(),
+        "processing_ms": round((perf_counter() - started) * 1000.0, 2),
         "disclaimer": "This informational result is limited to the approved sources available at analysis time and is not an official determination.",
     }
     record = NewsVerificationReport(

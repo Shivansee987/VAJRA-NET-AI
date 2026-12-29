@@ -15,8 +15,17 @@ from app.security import rate_limit_middleware
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    if get_settings().auto_create_schema:
+    settings = get_settings()
+    if settings.auto_create_schema:
         initialize_database()
+    if settings.warmup_models_on_startup:
+        from app.services.embeddings import _load_sentence_model
+        from app.services.ner import _load_ner_pipeline
+        from app.services.nli import _load_nli_model
+
+        _load_sentence_model()
+        _load_nli_model()
+        _load_ner_pipeline()
     yield
 
 

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Activity, ArrowDownToLine, ExternalLink, FileText, Globe2, Search, ShieldAlert,
   ShieldCheck, TriangleAlert,
@@ -7,7 +8,8 @@ import {
 import { api } from "./api";
 import { EmptyState, ErrorMessage, Loading, MetricCard, PageHeading, Panel } from "./components";
 import type {
-  AnalysisHistoryRecord, AnalysisSummary, NewsVerificationReport, WebsiteRiskReport,
+  AnalysisHistoryRecord, AnalysisSummary, NewsReportClaimReview, NewsVerificationReport,
+  WebsiteRiskReport,
 } from "./types";
 
 const AnalyticsChart = lazy(() => import("./AnalyticsChart"));
@@ -105,12 +107,12 @@ export function WebsiteRiskPage() {
 
 function NewsResult({
   report,
-  reviewRequests,
+  claimReviews,
   requestingReview,
   onRequestReview,
 }: {
   report: NewsVerificationReport;
-  reviewRequests: Record<number, string>;
+  claimReviews: Record<number, NewsReportClaimReview>;
   requestingReview: number | null;
   onRequestReview: (claimIndex: number) => void;
 }) {
@@ -119,7 +121,7 @@ function NewsResult({
   return <div className="space-y-4">
     <Panel className="p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow mb-2">EVIDENCE ASSESSMENT</p><p className="text-sm font-medium text-white">Submitted claim analysis</p></div><span className={`rounded-full border bg-white/[0.02] px-3 py-1.5 text-xs ${style}`}>{report.verdict}</span></div>
       <p className="mt-4 text-xs leading-5 text-slate-300">{report.explanation}</p><p className="mt-2 text-[10px] leading-5 text-slate-500">{report.evidence_policy}</p>
-      <p className="mt-2 text-[10px] text-slate-600">Analyzed {new Date(report.analyzed_at).toLocaleString()} · Evidence dates do not prove truth.</p>
+      <p className="mt-2 text-[10px] text-slate-600">Analyzed {new Date(report.analyzed_at).toLocaleString()}{report.processing_ms !== undefined && ` · ${(report.processing_ms / 1000).toFixed(2)}s backend processing`} · Evidence dates do not prove truth.</p>
       <a href={api.reportPdfUrl("news", report.id)} className="mt-4 inline-flex items-center gap-2 text-xs text-cyan hover:text-white"><ArrowDownToLine size={14} />Download cited PDF report</a>
     </Panel>
     <Panel className="p-5 sm:p-6"><div className="flex flex-wrap gap-4 text-[10px] text-slate-400"><span>NER: {report.entity_model_status.status}</span><span>NLI: {report.nli_model_status.status}</span><span>Semantic retrieval: {report.claims[0]?.retrieval_status.status ?? "not reported"}</span></div>
@@ -130,32 +132,137 @@ function NewsResult({
       <p className="text-xs leading-5 text-slate-200">{claim.claim}</p>
       <p className="mt-2 text-[10px] text-slate-500">Claim assessment: <span className="text-slate-300">{claim.verdict.replaceAll("_", " ")}</span> · {claim.explanation}</p>
       {claim.temporal_context && <p className="mt-2 text-[10px] leading-4 text-slate-600">{claim.temporal_context.note}{claim.temporal_context.explicit_year_mentions.length > 0 && ` Year references: ${claim.temporal_context.explicit_year_mentions.join(", ")}.`}</p>}
-      {claim.evidence.length ? <div className="mt-4 space-y-3">{claim.evidence.map((item, evidenceIndex) => <div key={`${item.citation?.chunk_id ?? evidenceIndex}`} className="rounded-lg border border-white/[0.06] bg-white/[0.015] p-3">
+      {claim.evidence.length ? <div className="mt-4 space-y-3">{claim.evidence.map((item, evidenceIndex) => {
+        const citationHash = item.citation?.content_sha256 ?? item.citation?.document_sha256;
+        return <div key={`${item.citation?.chunk_id ?? item.citation?.article_id ?? evidenceIndex}`} className="rounded-lg border border-white/[0.06] bg-white/[0.015] p-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-[10px] uppercase tracking-wider text-slate-500">NLI: {item.assessment.label} · {item.assessment.method}</span><span className="text-[10px] text-slate-500">retrieval rank {item.similarity.toFixed(3)} (not proof){item.assessment.confidence !== null && ` · raw score ${item.assessment.confidence.toFixed(3)} (uncalibrated)`}</span></div>
-        {item.citation && <><p className="mt-2 text-xs text-slate-300">{item.citation.authority} · {item.citation.title}{item.citation.page_number ? ` · page ${item.citation.page_number}` : ""}</p><p className="mt-1 text-[10px] text-slate-500">{item.citation.source_type?.replaceAll("_", " ") ?? "approved reference"} · published {item.citation.published_at ? new Date(item.citation.published_at).toLocaleString() : "date unavailable"} · retrieved/reviewed {item.citation.retrieved_at ? new Date(item.citation.retrieved_at).toLocaleString() : "date unavailable"}{item.citation.correction_status && ` · corrections: ${item.citation.correction_status.replaceAll("_", " ")}`}</p>{item.citation.content_sha256 && <p className="mt-1 break-all text-[9px] text-slate-600">Content SHA-256 · {item.citation.content_sha256}</p>}<blockquote className="mt-2 border-l border-cyan/25 pl-3 text-xs leading-5 text-slate-400">{item.citation.snippet}</blockquote><a href={item.citation.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1.5 text-[10px] text-cyan hover:text-white">View cited source <ExternalLink size={11} /></a></>}
-      </div>)}</div> : <div className="mt-4 rounded-lg border border-amber-200/10 bg-amber-100/[0.025] p-3 text-xs leading-5 text-amber-100">No approved evidence was retrieved. The system cannot classify missing evidence as proof that the claim is false.</div>}
-      <button type="button" disabled={Boolean(reviewRequests[index]) || requestingReview === index} onClick={() => onRequestReview(index)} className="mt-4 rounded-lg border border-cyan/20 px-3 py-2 text-[10px] text-cyan hover:bg-cyan/[0.06] disabled:opacity-50">{requestingReview === index ? "Requesting…" : reviewRequests[index] ? "Human review requested" : "Request human review"}</button>
+        {item.citation && <><p className="mt-2 text-xs text-slate-300">{item.citation.authority} · {item.citation.title}{item.citation.page_number ? ` · page ${item.citation.page_number}` : ""}</p><p className="mt-1 text-[10px] text-slate-500">{item.citation.source_type?.replaceAll("_", " ") ?? "approved reference"} · published {item.citation.published_at ? new Date(item.citation.published_at).toLocaleString() : "date unavailable"} · retrieved/reviewed {item.citation.retrieved_at ? new Date(item.citation.retrieved_at).toLocaleString() : "date unavailable"}{item.citation.correction_status && ` · corrections: ${item.citation.correction_status.replaceAll("_", " ")}`}</p>{citationHash && <p className="mt-1 break-all text-[9px] text-slate-600">SHA-256 · {citationHash}</p>}<p className="mt-2 text-[10px] uppercase tracking-wider text-slate-500">Exact cited passage</p><blockquote className="mt-1 border-l border-cyan/25 pl-3 text-xs leading-5 text-slate-400">{item.citation.snippet}</blockquote><a href={item.citation.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1.5 text-[10px] text-cyan hover:text-white">View cited source <ExternalLink size={11} /></a></>}
+      </div>;
+      })}</div> : <div className="mt-4 rounded-lg border border-amber-200/10 bg-amber-100/[0.025] p-3 text-xs leading-5 text-amber-100">No approved evidence was retrieved. The system cannot classify missing evidence as proof that the claim is false.</div>}
+      {claimReviews[index] ? (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-[10px]">
+          <span className={claimReviews[index].review_status === "completed" ? "font-medium text-mint" : "font-medium text-amber-200"}>
+            {claimReviews[index].review_status === "completed"
+              ? `Human review completed · ${(claimReviews[index].reviewer_decision ?? "recorded").replaceAll("_", " ")}`
+              : "Pending human review"}
+          </span>
+          <span className="text-slate-500">
+            {claimReviews[index].review_status === "completed" && claimReviews[index].reviewed_at
+              ? `Reviewed ${new Date(claimReviews[index].reviewed_at!).toLocaleString()}`
+              : `Requested ${new Date(claimReviews[index].created_at).toLocaleString()}`}
+          </span>
+          <span className="text-slate-600">· Separate from original AI verdict</span>
+        </div>
+      ) : (
+        <button type="button" disabled={requestingReview === index} onClick={() => onRequestReview(index)} className="mt-4 rounded-lg border border-cyan/20 px-3 py-2 text-[10px] text-cyan hover:bg-cyan/[0.06] disabled:opacity-50">{requestingReview === index ? "Requesting…" : "Request human review"}</button>
+      )}
     </Panel>)}
     <p className="px-1 text-[10px] leading-5 text-slate-600">{report.disclaimer}</p>
   </div>;
 }
 
+function NewsVerificationProgress({ elapsedSeconds }: { elapsedSeconds: number }) {
+  const stage = elapsedSeconds < 1
+    ? 0
+    : elapsedSeconds < 3
+      ? 1
+      : 2;
+  const steps = [
+    "Splitting text into sentence-level claims",
+    "Retrieving approved evidence & reusing cached embeddings",
+    "Running batched NLI assessment & building exact citations",
+  ];
+  return <Panel className="p-5 sm:p-6">
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center gap-2.5 text-sm font-medium text-white">
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-cyan/25 border-t-cyan" />
+        Verifying claims against approved evidence…
+      </div>
+      <span className="text-xs text-slate-400">{elapsedSeconds}s elapsed</span>
+    </div>
+    <ol className="mt-4 space-y-2">
+      {steps.map((label, index) => (
+        <li
+          key={label}
+          className={`flex items-center gap-2 text-xs ${
+            index < stage ? "text-mint" : index === stage ? "text-cyan" : "text-slate-500"
+          }`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${index < stage ? "bg-mint" : index === stage ? "bg-cyan" : "bg-slate-600"}`} />
+          {label}
+        </li>
+      ))}
+    </ol>
+    {elapsedSeconds >= 5 && (
+      <p className="mt-4 rounded-lg border border-amber-200/15 bg-amber-100/[0.03] px-3 py-2 text-[11px] leading-5 text-amber-100">
+        First request after backend startup may take longer while local pretrained models load into memory. Subsequent requests reuse the cached models and embeddings.
+      </p>
+    )}
+  </Panel>;
+}
+
 export function NewsVerificationPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [text, setText] = useState("");
   const [report, setReport] = useState<NewsVerificationReport | null>(null);
   const [recent, setRecent] = useState<Array<Pick<NewsVerificationReport, "id" | "created_at" | "verdict"> & { preview: string }> | null>(null);
   const [busy, setBusy] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
-  const [reviewRequests, setReviewRequests] = useState<Record<number, string>>({});
+  const [claimReviews, setClaimReviews] = useState<Record<number, NewsReportClaimReview>>({});
   const [requestingReview, setRequestingReview] = useState<number | null>(null);
-  useEffect(() => { api.newsReports().then(setRecent).catch((reason: Error) => setError(reason.message)); }, []);
+
+  async function loadSavedReport(reportId: string, updateUrl = true) {
+    setError("");
+    try {
+      const [loadedReport, reviews] = await Promise.all([
+        api.newsReport(reportId),
+        api.newsReportReviews(reportId),
+      ]);
+      setReport(loadedReport);
+      setClaimReviews(
+        Object.fromEntries(reviews.map((review) => [review.claim_index, review])),
+      );
+      if (updateUrl) {
+        setSearchParams({ report: reportId }, { replace: true });
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load saved report.");
+    }
+  }
+
+  useEffect(() => {
+    api.newsReports().then(setRecent).catch((reason: Error) => setError(reason.message));
+  }, []);
+  useEffect(() => {
+    const savedId = searchParams.get("report");
+    if (savedId && savedId !== report?.id) {
+      void loadSavedReport(savedId, false);
+    }
+  }, [searchParams]);
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const timer = window.setInterval(() => setElapsedSeconds((seconds) => seconds + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   async function submit(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError(""); setReport(null); setReviewRequests({});
+    event.preventDefault(); setBusy(true); setError(""); setReport(null); setClaimReviews({});
     try {
       const result = await api.verifyNews(text);
       setReport(result);
-      setRecent(await api.newsReports());
+      setSearchParams({ report: result.id }, { replace: true });
+      const [reportsList, reviews] = await Promise.all([
+        api.newsReports(),
+        api.newsReportReviews(result.id),
+      ]);
+      setRecent(reportsList);
+      setClaimReviews(
+        Object.fromEntries(reviews.map((review) => [review.claim_index, review])),
+      );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not verify the submitted text.");
     } finally { setBusy(false); }
@@ -166,7 +273,10 @@ export function NewsVerificationPage() {
     setError(""); setRequestingReview(claimIndex);
     try {
       await api.requestNewsReview(report.id, claimIndex);
-      setReviewRequests((previous) => ({ ...previous, [claimIndex]: "pending" }));
+      const reviews = await api.newsReportReviews(report.id);
+      setClaimReviews(
+        Object.fromEntries(reviews.map((review) => [review.claim_index, review])),
+      );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not request human review.");
     } finally { setRequestingReview(null); }
@@ -180,9 +290,9 @@ export function NewsVerificationPage() {
           {error && <div className="mt-4"><ErrorMessage>{error}</ErrorMessage></div>}
           <button disabled={text.trim().length < 3 || busy} className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 py-3 text-xs font-semibold text-ink transition hover:bg-[#7ce8f4] disabled:cursor-not-allowed disabled:opacity-45">{busy ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-900/20 border-t-slate-900" />Retrieving approved evidence…</> : <><Activity size={15} />Analyze claims</>}</button>
         </form></Panel>
-        {recent && <Panel className="p-5"><p className="text-sm font-medium text-white">Recent claim checks</p>{recent.length ? <div className="mt-3 divide-y divide-white/[0.06]">{recent.slice(0, 5).map((item) => <div key={item.id} className="py-3"><p className="line-clamp-2 text-xs text-slate-300">{item.preview}</p><p className="mt-1 text-[10px] text-slate-500">{item.verdict} · {new Date(item.created_at).toLocaleDateString()}</p></div>)}</div> : <p className="mt-3 text-xs text-slate-500">No saved claim analyses yet.</p>}</Panel>}
+        {recent && <Panel className="p-5"><p className="text-sm font-medium text-white">Recent claim checks</p>{recent.length ? <div className="mt-3 divide-y divide-white/[0.06]">{recent.slice(0, 5).map((item) => <button type="button" key={item.id} onClick={() => void loadSavedReport(item.id)} className="block w-full py-3 text-left transition hover:bg-white/[0.02]"><p className="line-clamp-2 text-xs text-slate-300">{item.preview}</p><p className="mt-1 text-[10px] text-slate-500">{item.verdict} · {new Date(item.created_at).toLocaleDateString()}</p></button>)}</div> : <p className="mt-3 text-xs text-slate-500">No saved claim analyses yet.</p>}</Panel>}
       </div>
-      <div>{report ? <NewsResult report={report} reviewRequests={reviewRequests} requestingReview={requestingReview} onRequestReview={requestHumanReview} /> : busy ? <Panel><Loading label="Searching approved reference passages and assessing claims…" /></Panel> : <Panel><EmptyState icon={FileText} title="Your evidence assessment appears here" detail="Citations identify reviewed sources; model outputs and similarity ranks are labeled and do not authenticate a claim." /></Panel>}</div>
+      <div>{report ? <NewsResult report={report} claimReviews={claimReviews} requestingReview={requestingReview} onRequestReview={requestHumanReview} /> : busy ? <NewsVerificationProgress elapsedSeconds={elapsedSeconds} /> : <Panel><EmptyState icon={FileText} title="Your evidence assessment appears here" detail="Citations identify reviewed sources; model outputs and similarity ranks are labeled and do not authenticate a claim." /></Panel>}</div>
     </div>
   </>;
 }

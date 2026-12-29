@@ -143,14 +143,15 @@ def _clean_excerpt(value: str) -> str:
     return re.sub(r"\s+", " ", " ".join(extractor.parts)).strip()[:MAX_FEED_EXCERPT]
 
 
-def parse_feed(content: bytes, source: FeedSource) -> list[dict]:
+def parse_feed_with_stats(content: bytes, source: FeedSource) -> tuple[list[dict], dict[str, int]]:
     if not content or len(content) > MAX_FEED_BYTES:
         raise FeedFetchError("Feed response was empty or exceeded the size limit.")
-    upper_content = content.upper()
+    normalized_content = content.lstrip(b"\xef\xbb\xbf")
+    upper_content = normalized_content.upper()
     if b"<!DOCTYPE" in upper_content or b"<!ENTITY" in upper_content:
         raise FeedFetchError("Feed contains a prohibited DTD or entity declaration.")
     try:
-        root = ElementTree.fromstring(content)
+        root = ElementTree.fromstring(normalized_content)
     except ElementTree.ParseError as error:
         raise FeedFetchError("Feed response was not valid RSS or Atom XML.") from error
 
@@ -171,15 +172,23 @@ def parse_feed(content: bytes, source: FeedSource) -> list[dict]:
 
     articles = []
     seen_hashes: set[str] = set()
+    skipped_missing_excerpt = 0
+    skipped_invalid_url = 0
+    skipped_incomplete = 0
     for entry in entries[:MAX_FEED_ITEMS]:
         title = _tag_text(entry, "title")
         link = _tag_text(entry, "link")
         excerpt = _clean_excerpt(_tag_text(entry, "description", "summary", "content", "encoded"))
-        if not title or not link or not excerpt:
+        if not title or not link:
+            skipped_incomplete += 1
+            continue
+        if not excerpt:
+            skipped_missing_excerpt += 1
             continue
         try:
             canonical_url = str(validate_public_https_url(HttpUrl(link)))
         except (ValueError, ValidationError):
+            skipped_invalid_url += 1
             continue
         content_hash = hashlib.sha256(f"{title}\n{excerpt}".encode("utf-8")).hexdigest()
         if content_hash in seen_hashes:
@@ -197,10 +206,21 @@ def parse_feed(content: bytes, source: FeedSource) -> list[dict]:
             "content_hash": content_hash,
             "content": excerpt,
         })
+    stats = {
+        "total_entries": min(len(entries), MAX_FEED_ITEMS),
+        "skipped_missing_excerpt": skipped_missing_excerpt,
+        "skipped_invalid_url": skipped_invalid_url,
+        "skipped_incomplete": skipped_incomplete,
+    }
+    return articles, stats
+
+
+def parse_feed(content: bytes, source: FeedSource) -> list[dict]:
+    articles, _ = parse_feed_with_stats(content, source)
     return articles
 
 
-def fetch_configured_feed(source: FeedSource) -> list[dict]:
+def fetch_configured_feed_with_stats(source: FeedSource) -> tuple[list[dict], dict[str, int]]:
     settings = get_settings()
     url = _validate_feed_url(source.url, settings.allowed_news_feed_hosts)
     deadline = monotonic() + 8.0
@@ -213,7 +233,12 @@ def fetch_configured_feed(source: FeedSource) -> list[dict]:
         ) as client:
             with client.stream("GET", url) as response:
                 if response.is_redirect:
-                    raise FeedFetchError("Feed redirects are blocked; update the configured source URL.")
+                    location = (response.headers.get("location") or "").strip()[:300]
+                    detail = f" -> {location}" if location else ""
+                    raise FeedFetchError(
+                        f"Feed redirects are blocked (HTTP {response.status_code}{detail}); "
+                        "update the configured source URL to its canonical non-redirecting HTTPS endpoint."
+                    )
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "").casefold()
                 if content_type and not any(
@@ -240,4 +265,9 @@ def fetch_configured_feed(source: FeedSource) -> list[dict]:
         raise FeedFetchError("Configured feed retrieval timed out; no articles were ingested.") from error
     except httpx.HTTPError as error:
         raise FeedFetchError("Configured feed retrieval failed; no articles were ingested.") from error
-    return parse_feed(b"".join(chunks), source)
+    return parse_feed_with_stats(b"".join(chunks), source)
+
+
+def fetch_configured_feed(source: FeedSource) -> list[dict]:
+    articles, _ = fetch_configured_feed_with_stats(source)
+    return articles

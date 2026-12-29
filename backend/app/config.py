@@ -1,11 +1,33 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = BACKEND_ROOT.parent
+
+
+def resolve_database_url(value: str) -> str:
+    """Anchor relative SQLite paths to the repository root regardless of working directory."""
+    if not value or not value.startswith("sqlite"):
+        return value
+    parsed = make_url(value)
+    database_path = parsed.database
+    if not database_path or database_path == ":memory:":
+        return value
+    raw_path = Path(database_path)
+    if raw_path.is_absolute() or database_path.startswith("/"):
+        return value
+    resolved = (PROJECT_ROOT / raw_path).resolve()
+    query_suffix = ""
+    if parsed.query:
+        from urllib.parse import urlencode
+
+        query_suffix = f"?{urlencode(parsed.query, doseq=True)}"
+    return f"{parsed.drivername}:///{resolved.as_posix()}{query_suffix}"
 
 
 class Settings(BaseSettings):
@@ -21,6 +43,7 @@ class Settings(BaseSettings):
     model_cache_dir: Path = Path.home() / ".cache" / "vajra-net-ai" / "models"
     url_risk_model_path: Path = BACKEND_ROOT / "var" / "url-risk-model.json"
     ai_models_local_only: bool = True
+    warmup_models_on_startup: bool = False
     nli_min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
     max_reference_chunks: int = Field(default=1500, gt=0, le=5000)
     rate_limit_requests: int = Field(default=60, gt=0, le=10000)
@@ -29,7 +52,12 @@ class Settings(BaseSettings):
     news_feed_sources_json: str = "[]"
     news_feed_allowed_hosts: str = ""
 
-    model_config = SettingsConfigDict(env_file=BACKEND_ROOT.parent / ".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
+
+    @field_validator("database_url")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        return resolve_database_url(value)
 
     @property
     def allowed_origins(self) -> list[str]:

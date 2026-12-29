@@ -21,7 +21,7 @@ from app.services.news_feeds import (
     FeedConfigurationError,
     FeedFetchError,
     configured_feed_sources,
-    fetch_configured_feed,
+    fetch_configured_feed_with_stats,
 )
 
 router = APIRouter()
@@ -136,7 +136,7 @@ def ingest_configured_news_feed(
     if source is None:
         raise HTTPException(status_code=404, detail="No configured news feed matches this ID.")
     try:
-        articles = fetch_configured_feed(source)
+        articles, stats = fetch_configured_feed_with_stats(source)
     except FeedConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except FeedFetchError as error:
@@ -148,10 +148,21 @@ def ingest_configured_news_feed(
             for item in articles
         ],
     )
+    skipped_missing_excerpt = stats.get("skipped_missing_excerpt", 0)
+    warning = None
+    if skipped_missing_excerpt:
+        warning = (
+            f"Skipped {skipped_missing_excerpt} feed item(s) without summary/excerpt text. "
+            "Linked article pages are never fetched automatically; add a permitted excerpt manually "
+            "after reviewing the original source URL."
+        )
     return {
         "source_id": source.id,
         "source_name": source.name,
         "retrieved_items": len(articles),
+        "skipped_missing_excerpt": skipped_missing_excerpt,
+        "skipped_invalid_url": stats.get("skipped_invalid_url", 0),
+        "warning": warning,
         **result,
     }
 
@@ -335,6 +346,42 @@ def request_claim_review(
     }
 
 
+def _claim_review_payload(
+    review: NewsClaimReview,
+    report: NewsVerificationReport | None,
+    audit_events: list[AuditEvent] | None = None,
+) -> dict:
+    claims = report.report.get("claims", []) if report else []
+    claim_assessment = (
+        claims[review.claim_index] if review.claim_index < len(claims) else {}
+    )
+    payload = {
+        "id": review.id,
+        "news_report_id": review.news_report_id,
+        "claim_index": review.claim_index,
+        "claim_text": review.claim_text,
+        "submitted_text": report.submitted_text if report else None,
+        "original_report_verdict": report.verdict if report else None,
+        "automated_assessment": claim_assessment,
+        "review_status": review.review_status,
+        "reviewer_decision": review.reviewer_decision,
+        "reviewer_notes": review.reviewer_notes,
+        "reviewed_by": review.reviewed_by,
+        "created_at": review.created_at,
+        "reviewed_at": review.reviewed_at,
+    }
+    if audit_events is not None:
+        payload["audit_history"] = [
+            {
+                "action": event.action,
+                "details": event.details,
+                "created_at": event.created_at,
+            }
+            for event in audit_events
+        ]
+    return payload
+
+
 @router.get("/news/review-queue")
 def news_claim_review_queue(_: str = Curator, db: Session = Depends(get_db)):
     reviews = db.scalars(
@@ -342,21 +389,77 @@ def news_claim_review_queue(_: str = Curator, db: Session = Depends(get_db)):
         .where(NewsClaimReview.review_status == "pending")
         .order_by(NewsClaimReview.created_at)
     ).all()
-    result = []
-    for review in reviews:
-        report = db.get(NewsVerificationReport, review.news_report_id)
-        claim_assessment = report.report.get("claims", [])[review.claim_index] if report else {}
-        result.append({
+    if not reviews:
+        return []
+    report_ids = {review.news_report_id for review in reviews}
+    reports = {
+        report.id: report
+        for report in db.scalars(
+            select(NewsVerificationReport).where(NewsVerificationReport.id.in_(report_ids))
+        ).all()
+    }
+    return [
+        _claim_review_payload(review, reports.get(review.news_report_id))
+        for review in reviews
+    ]
+
+
+@router.get("/news/reviews/completed")
+def completed_news_claim_reviews(_: str = Curator, db: Session = Depends(get_db)):
+    reviews = db.scalars(
+        select(NewsClaimReview)
+        .where(NewsClaimReview.review_status == "completed")
+        .order_by(NewsClaimReview.reviewed_at.desc(), NewsClaimReview.created_at.desc())
+        .limit(100)
+    ).all()
+    if not reviews:
+        return []
+    report_ids = {review.news_report_id for review in reviews}
+    reports = {
+        report.id: report
+        for report in db.scalars(
+            select(NewsVerificationReport).where(NewsVerificationReport.id.in_(report_ids))
+        ).all()
+    }
+    review_ids = [review.id for review in reviews]
+    events_by_review: dict[str, list[AuditEvent]] = {review_id: [] for review_id in review_ids}
+    for event in db.scalars(
+        select(AuditEvent)
+        .where(AuditEvent.target_id.in_(review_ids))
+        .order_by(AuditEvent.created_at)
+    ).all():
+        if event.target_id in events_by_review:
+            events_by_review[event.target_id].append(event)
+    return [
+        _claim_review_payload(
+            review,
+            reports.get(review.news_report_id),
+            audit_events=events_by_review.get(review.id, []),
+        )
+        for review in reviews
+    ]
+
+
+@router.get("/news/reports/{report_id}/reviews")
+def list_report_claim_reviews(report_id: str, db: Session = Depends(get_db)):
+    if db.get(NewsVerificationReport, report_id) is None:
+        raise HTTPException(status_code=404, detail="News verification report was not found.")
+    reviews = db.scalars(
+        select(NewsClaimReview)
+        .where(NewsClaimReview.news_report_id == report_id)
+        .order_by(NewsClaimReview.claim_index)
+    ).all()
+    return [
+        {
             "id": review.id,
-            "news_report_id": review.news_report_id,
             "claim_index": review.claim_index,
-            "claim_text": review.claim_text,
-            "submitted_text": report.submitted_text if report else None,
-            "automated_assessment": claim_assessment,
             "review_status": review.review_status,
+            "reviewer_decision": review.reviewer_decision,
             "created_at": review.created_at,
-        })
-    return result
+            "reviewed_at": review.reviewed_at,
+        }
+        for review in reviews
+    ]
 
 
 @router.post("/news/reviews/{review_id}/decision")

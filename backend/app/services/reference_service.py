@@ -249,13 +249,11 @@ def cosine_similarity(left: list[float], right: list[float]) -> float:
     return sum(a * b for a, b in zip(left, right, strict=True)) / denominator
 
 
-def search_approved_chunks(
+def load_approved_chunks(
     db: Session,
-    query: str,
     *,
-    top_k: int = 5,
     reference_version_ids: list[str] | None = None,
-) -> list[dict]:
+) -> list[tuple[ReferenceChunk, ReferenceVersion]]:
     statement = (
         select(ReferenceChunk, ReferenceVersion)
         .join(ReferenceVersion, ReferenceChunk.reference_version_id == ReferenceVersion.id)
@@ -265,19 +263,46 @@ def search_approved_chunks(
         if not reference_version_ids:
             return []
         statement = statement.where(ReferenceVersion.id.in_(reference_version_ids))
+    return list(db.execute(statement).all())
+
+
+def search_approved_chunks(
+    db: Session,
+    query: str,
+    *,
+    top_k: int = 5,
+    reference_version_ids: list[str] | None = None,
+    query_vector: list[float] | None = None,
+    preloaded_chunks: list[tuple[ReferenceChunk, ReferenceVersion]] | None = None,
+) -> list[dict]:
+    if reference_version_ids is not None and not reference_version_ids:
+        return []
 
     if db.get_bind().dialect.name == "postgresql":
         from sqlalchemy import Float
 
-        query_vector = embed_texts([query])[0]
-        distance = ReferenceChunk.embedding.op("<=>", return_type=Float())(query_vector)
+        statement = (
+            select(ReferenceChunk, ReferenceVersion)
+            .join(ReferenceVersion, ReferenceChunk.reference_version_id == ReferenceVersion.id)
+            .where(ReferenceVersion.review_status == "approved")
+        )
+        if reference_version_ids is not None:
+            statement = statement.where(ReferenceVersion.id.in_(reference_version_ids))
+        active_vector = query_vector if query_vector is not None else embed_texts([query])[0]
+        distance = ReferenceChunk.embedding.op("<=>", return_type=Float())(active_vector)
         rows = db.execute(statement.order_by(distance).limit(top_k)).all()
         scored = [(chunk, version, 1.0 - float(distance_value)) for chunk, version, distance_value in rows]
     else:
-        query_vector = embed_texts([query])[0]
-        rows = db.execute(statement).all()
+        rows = (
+            preloaded_chunks
+            if preloaded_chunks is not None
+            else load_approved_chunks(db, reference_version_ids=reference_version_ids)
+        )
+        if not rows:
+            return []
+        active_vector = query_vector if query_vector is not None else embed_texts([query])[0]
         scored = [
-            (chunk, version, cosine_similarity(query_vector, chunk.embedding))
+            (chunk, version, cosine_similarity(active_vector, chunk.embedding))
             for chunk, version in rows
             if chunk.embedding is not None
         ]

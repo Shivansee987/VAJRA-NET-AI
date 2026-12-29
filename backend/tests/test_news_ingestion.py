@@ -15,6 +15,7 @@ from app.services.news_feeds import (
     FeedSource,
     _validate_feed_url,
     parse_feed,
+    parse_feed_with_stats,
 )
 
 CURATOR_KEY = "news-test-curator-key-with-at-least-32-characters"
@@ -22,6 +23,9 @@ CURATOR_KEY = "news-test-curator-key-with-at-least-32-characters"
 
 @pytest.fixture
 def news_client(tmp_path, monkeypatch):
+    from app import security
+
+    security._rate_windows.clear()
     test_engine = create_engine(f"sqlite:///{(tmp_path / 'news.db').as_posix()}")
     monkeypatch.setattr(database, "engine", test_engine)
     monkeypatch.setattr(
@@ -43,8 +47,11 @@ def news_client(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis_routes, "extract_named_entities", lambda _text: [])
     monkeypatch.setattr(news_evidence, "embedding_status", lambda: {"status": "loaded"})
     monkeypatch.setattr(news_evidence, "embed_texts", lambda texts: [[0.0] * 384 for _ in texts])
+    monkeypatch.setattr(verification, "embedding_status", lambda: {"status": "loaded"})
+    monkeypatch.setattr(verification, "embed_texts", lambda texts: [[0.0] * 384 for _ in texts])
     with TestClient(main.app) as client:
         yield client
+    security._rate_windows.clear()
     test_engine.dispose()
 
 
@@ -109,6 +116,8 @@ def test_feed_fetch_blocks_redirects_and_ambient_proxies(monkeypatch):
 
     class RedirectResponse:
         is_redirect = True
+        status_code = 301
+        headers = {"location": "https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3"}
 
         def __enter__(self):
             return self
@@ -139,7 +148,7 @@ def test_feed_fetch_blocks_redirects_and_ambient_proxies(monkeypatch):
         url="https://example.org/feed.xml",
         source_type="official_statement",
     )
-    with pytest.raises(FeedFetchError, match="redirects are blocked"):
+    with pytest.raises(FeedFetchError, match=r"301.*www\.pib\.gov\.in"):
         news_feeds.fetch_configured_feed(source)
     assert FakeClient.options["follow_redirects"] is False
     assert FakeClient.options["trust_env"] is False
@@ -298,7 +307,7 @@ def test_configured_feed_failure_is_explicit_and_does_not_create_evidence(news_c
     def fail_fetch(_source):
         raise FeedFetchError("The configured feed returned 403; no articles were ingested.")
 
-    monkeypatch.setattr(news_routes, "fetch_configured_feed", fail_fetch)
+    monkeypatch.setattr(news_routes, "fetch_configured_feed_with_stats", fail_fetch)
     response = news_client.post(
         "/api/news/feeds/official-test/ingest", headers=_curator_headers()
     )
@@ -392,4 +401,490 @@ def test_curator_can_re_review_an_approved_source_after_a_correction(news_client
         "news.article.approved",
         "news.article.re_reviewed",
     ]
+
+
+def test_bom_rss_and_headline_only_pib_style_items_report_skip_counts():
+    source = FeedSource(
+        id="pib-en",
+        name="Press Information Bureau",
+        url="https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3&reg=3",
+        source_type="official_statement",
+    )
+    bom_feed = (
+        b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>'
+        b"<item><title>Headline only release</title>"
+        b"<link>https://pib.gov.in/PressReleaseIframePage.aspx?PRID=2356119</link></item>"
+        b"<item><title>Release with summary</title>"
+        b"<link>https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2356120&amp;reg=3&amp;lang=1</link>"
+        b"<description>Official short excerpt text.</description></item>"
+        b"</channel></rss>"
+    )
+    articles, stats = parse_feed_with_stats(bom_feed, source)
+    assert len(articles) == 1
+    assert articles[0]["title"] == "Release with summary"
+    assert stats["total_entries"] == 2
+    assert stats["skipped_missing_excerpt"] == 1
+    assert stats["skipped_invalid_url"] == 0
+
+
+def test_feed_ingest_route_warns_when_items_lack_excerpts(news_client, monkeypatch):
+    from app import news_routes
+
+    source = FeedSource(
+        id="pib-en",
+        name="Press Information Bureau",
+        url="https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3&reg=3",
+        source_type="official_statement",
+    )
+    monkeypatch.setattr(news_routes, "configured_feed_sources", lambda: [source])
+    monkeypatch.setattr(
+        news_routes,
+        "fetch_configured_feed_with_stats",
+        lambda _source: ([], {"total_entries": 20, "skipped_missing_excerpt": 20, "skipped_invalid_url": 0}),
+    )
+    response = news_client.post(
+        "/api/news/feeds/pib-en/ingest", headers=_curator_headers()
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["retrieved_items"] == 0
+    assert body["inserted"] == 0
+    assert body["skipped_missing_excerpt"] == 20
+    assert "never fetched automatically" in body["warning"]
+
+
+def test_unsupported_claim_with_stopword_overlap_only_returns_insufficient_evidence(news_client):
+    article = news_client.post(
+        "/api/news/articles", headers=_curator_headers(), json=_article_payload()
+    ).json()
+    approved = news_client.post(
+        f"/api/news/articles/{article['id']}/decision",
+        headers=_curator_headers(),
+        json={
+            "decision": "approve",
+            "source_type": "official_statement",
+            "correction_status": "none_known",
+            "source_reviewed": True,
+            "public_access_confirmed": True,
+            "review_notes": "Reviewed source ownership and public accessibility.",
+        },
+    )
+    assert approved.status_code == 200
+    report = news_client.post(
+        "/api/news/verify",
+        json={"text": "The moon is on a orbit around the sun."},
+    ).json()
+    assert report["verdict"] == "Insufficient Evidence"
+    assert report["claims"][0]["evidence"] == []
+
+
+def test_sentence_selection_and_relevance_gate_for_multi_sentence_article(news_client):
+    article = news_client.post(
+        "/api/news/articles",
+        headers=_curator_headers(),
+        json=_article_payload(
+            source_name="Press Information Bureau",
+            source_url="https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2356119&reg=3&lang=1",
+            title="VICE ADMIRAL RAHUL VILAS GOKHALE ASSUMES CHARGE AS CONTROLLER PERSONNEL SERVICES",
+            content=(
+                "Vice Admiral Rahul Vilas Gokhale, YSM, NM, assumed charge as the Controller "
+                "Personnel Services (CPS) on 28 Dec 2026. "
+                "He is an alumnus of the National Defence Academy, Khadakwasla. "
+                "Prior to this assignment, he served as Chief of Staff, Western Naval Command."
+            ),
+        ),
+    ).json()
+    approved = news_client.post(
+        f"/api/news/articles/{article['id']}/decision",
+        headers=_curator_headers(),
+        json={
+            "decision": "approve",
+            "source_type": "official_statement",
+            "correction_status": "none_known",
+            "source_reviewed": True,
+            "public_access_confirmed": True,
+            "review_notes": "Verified official source metadata and public access.",
+        },
+    )
+    assert approved.status_code == 200
+
+    # Relevant factual claim retrieves the exact matching sentence (not the whole article)
+    factual = news_client.post(
+        "/api/news/verify",
+        json={"text": "Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services on 28 Dec 2026."},
+    ).json()
+    assert factual["verdict"] == "Human Review Required"
+    citation = factual["claims"][0]["evidence"][0]["citation"]
+    assert citation["snippet"].startswith("Vice Admiral Rahul Vilas Gokhale")
+    assert "National Defence Academy" not in citation["snippet"]
+    assert citation["content_sha256"] == article["content_hash"]
+
+    # Loosely overlapping unrelated claim (matching only one token like "National") must abstain
+    unrelated = news_client.post(
+        "/api/news/verify",
+        json={"text": "The National Highway Authority expanded toll plazas across Gujarat."},
+    ).json()
+    assert unrelated["verdict"] == "Insufficient Evidence"
+    assert unrelated["claims"][0]["evidence"] == []
+
+
+def test_multi_claim_verification_batches_nli_and_reuses_cached_embeddings(news_client, monkeypatch):
+    from app.services import embeddings
+
+    article = news_client.post(
+        "/api/news/articles",
+        headers=_curator_headers(),
+        json=_article_payload(
+            source_name="Press Information Bureau",
+            source_url="https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2356119&reg=3&lang=1",
+            title="VICE ADMIRAL RAHUL VILAS GOKHALE ASSUMES CHARGE AS CONTROLLER PERSONNEL SERVICES",
+            content=(
+                "Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services on 28 Dec 2026. "
+                "He is an alumnus of the National Defence Academy, Khadakwasla."
+            ),
+        ),
+    ).json()
+    approved = news_client.post(
+        f"/api/news/articles/{article['id']}/decision",
+        headers=_curator_headers(),
+        json={
+            "decision": "approve",
+            "source_type": "official_statement",
+            "correction_status": "none_known",
+            "source_reviewed": True,
+            "public_access_confirmed": True,
+            "review_notes": "Verified official source metadata and public access.",
+        },
+    )
+    assert approved.status_code == 200
+
+    nli_calls = []
+    def spy_nli(pairs):
+        nli_calls.append(len(pairs))
+        return [
+            {"label": "supported", "confidence": 0.9, "model": "test fixture", "method": "test fixture"}
+            for _ in pairs
+        ]
+
+    monkeypatch.setattr(verification, "classify_pairs", spy_nli)
+    report = news_client.post(
+        "/api/news/verify",
+        json={
+            "text": (
+                "Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services. "
+                "He is an alumnus of the National Defence Academy, Khadakwasla. "
+                "India signed a submarine pact with Argentina at the Arctic summit."
+            )
+        },
+    )
+    assert report.status_code == 200
+    body = report.json()
+    assert isinstance(body["processing_ms"], (int, float))
+    assert body["processing_ms"] >= 0
+    # One batched NLI call across all 3 claims instead of 2 per claim (6 calls)
+    assert len(nli_calls) == 1
+    assert nli_calls[0] == 2
+    assert body["claims"][2]["verdict"] == "insufficient"
+
+    # Cached approved-document embedding skips recomputing identical hash keys
+    embeddings.reset_embedding_model_for_tests()
+    embed_calls = []
+    monkeypatch.setattr(embeddings, "_load_sentence_model", lambda: None)
+    orig_embed = embeddings.embed_texts
+    def spy_embed(texts):
+        embed_calls.append(len(texts))
+        return orig_embed(texts)
+    monkeypatch.setattr(embeddings, "embed_texts", spy_embed)
+    first = embeddings.embed_cached_documents([("hash-1", "official defence statement")])
+    second = embeddings.embed_cached_documents([("hash-1", "official defence statement")])
+    assert first == second
+    assert embed_calls == [1]
+    embeddings.reset_embedding_model_for_tests()
+
+
+def test_nli_deduplicates_identical_pairs_inside_batch(monkeypatch):
+    from app.services import nli
+
+    class FakeTensor:
+        def __init__(self, data):
+            self._data = data
+        def cpu(self):
+            return self
+        def tolist(self):
+            return self._data
+
+    class FakeTorch:
+        @staticmethod
+        def inference_mode():
+            class _Ctx:
+                def __enter__(self): return None
+                def __exit__(self, *_a): return False
+            return _Ctx()
+        @staticmethod
+        def softmax(logits, dim=-1):
+            return FakeTensor(logits)
+
+    seen_batch_sizes = []
+    class FakeOutput:
+        def __init__(self, n):
+            self.logits = [[0.05, 0.9, 0.05] for _ in range(n)]
+
+    class FakeTokenizer:
+        def __call__(self, premises, hypotheses, **_kwargs):
+            seen_batch_sizes.append(len(premises))
+            return {"count": len(premises)}
+
+    class FakeModel:
+        def __call__(self, count):
+            return FakeOutput(count)
+
+    monkeypatch.setattr(nli, "_load_nli_model", lambda: True)
+    monkeypatch.setattr(nli, "_nli_tokenizer", FakeTokenizer())
+    monkeypatch.setattr(nli, "_nli_model", FakeModel())
+    monkeypatch.setattr(nli, "_nli_labels", {0: "contradiction", 1: "entailment", 2: "neutral"})
+    monkeypatch.setitem(__import__("sys").modules, "torch", FakeTorch)
+    nli._nli_result_cache.clear()
+
+    results = nli.classify_pairs([
+        ("Premise A", "Claim 1"),
+        ("Premise A", "Claim 1"),
+        ("Premise B", "Claim 2"),
+    ])
+    assert len(results) == 3
+    assert seen_batch_sizes == [2]
+    assert all(item["label"] == "supported" for item in results)
+
+    # Repeating identical evidence/claim pairs hits the hashed cache with 0 new model calls
+    cached_results = nli.classify_pairs([
+        ("Premise A", "Claim 1"),
+        ("Premise B", "Claim 2"),
+    ])
+    assert len(cached_results) == 2
+    assert seen_batch_sizes == [2]
+    assert all(item["label"] == "supported" for item in cached_results)
+    nli._nli_result_cache.clear()
+
+
+def test_claim_segmentation_preserves_wrapped_and_abbreviated_factual_sentences(news_client):
+    from app.services.text_segmentation import split_sentences
+
+    # Exact wrapped-line regression observed in saved report
+    wrapped = (
+        "Vice Admiral Rahul Vilas Gokhale assumed charge\n"
+        "as Controller Personnel Services on 28 December 2026."
+    )
+    assert split_sentences(wrapped) == [
+        "Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services on 28 December 2026."
+    ]
+
+    # Wrapped before date (common when copying from PIB/PDFs)
+    pib_wrap = (
+        "Vice Admiral Rahul Vilas Gokhale, YSM, NM, assumed charge as the "
+        "Controller Personnel Services (CPS) on\n28 Dec 2026."
+    )
+    assert len(split_sentences(pib_wrap)) == 1
+
+    # Ranks, honorifics, initials, months, and currency/notice abbreviations
+    assert split_sentences(
+        "Lt. Gen. Upendra Dwivedi met Dr. Samir V. Kamat on 28 Dec. 2026."
+    ) == ["Lt. Gen. Upendra Dwivedi met Dr. Samir V. Kamat on 28 Dec. 2026."]
+
+    assert split_sentences(
+        "Advt. No. 12/2026 was released by MoD. Applications close on 15 Jan. 2027."
+    ) == [
+        "Advt. No. 12/2026 was released by MoD.",
+        "Applications close on 15 Jan. 2027.",
+    ]
+
+    assert split_sentences(
+        "Ministry signed a Rs. 440 crore contract with BEL. It covers two Shakti systems."
+    ) == [
+        "Ministry signed a Rs. 440 crore contract with BEL.",
+        "It covers two Shakti systems.",
+    ]
+
+    # Separate sentences across single newline, blank line, and bullet lists
+    assert split_sentences(
+        "First claim about INS Kolkata.\nSecond claim about INS Vikrant."
+    ) == [
+        "First claim about INS Kolkata.",
+        "Second claim about INS Vikrant.",
+    ]
+    assert split_sentences(
+        "First claim without period\n\nSecond claim without period"
+    ) == [
+        "First claim without period",
+        "Second claim without period",
+    ]
+    assert split_sentences(
+        "- Bullet claim one\n  wrapped line one.\n- Bullet claim two."
+    ) == [
+        "Bullet claim one wrapped line one.",
+        "Bullet claim two.",
+    ]
+
+    # End-to-end API regression: wrapped factual statement stays a single claim with citation
+    article = news_client.post(
+        "/api/news/articles",
+        headers=_curator_headers(),
+        json=_article_payload(
+            source_name="Press Information Bureau",
+            source_url="https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2356119&reg=3&lang=1",
+            title="VICE ADMIRAL RAHUL VILAS GOKHALE ASSUMES CHARGE AS CONTROLLER PERSONNEL SERVICES",
+            content=(
+                "Vice Admiral Rahul Vilas Gokhale, YSM, NM, assumed charge as the Controller "
+                "Personnel Services (CPS) on 28 Dec 2026."
+            ),
+        ),
+    ).json()
+    approved = news_client.post(
+        f"/api/news/articles/{article['id']}/decision",
+        headers=_curator_headers(),
+        json={
+            "decision": "approve",
+            "source_type": "official_statement",
+            "correction_status": "none_known",
+            "source_reviewed": True,
+            "public_access_confirmed": True,
+            "review_notes": "Verified official source metadata and public access.",
+        },
+    )
+    assert approved.status_code == 200
+
+    response = news_client.post("/api/news/verify", json={"text": wrapped})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["claims"]) == 1
+    assert body["claims"][0]["claim"] == (
+        "Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services on 28 December 2026."
+    )
+    assert body["verdict"] == "Human Review Required"
+    assert body["claims"][0]["evidence"][0]["citation"]["content_sha256"] == article["content_hash"]
+
+
+def test_completed_reviews_endpoint_auth_refresh_and_verdict_preservation(news_client):
+    # Unauthorized access rejected
+    assert news_client.get("/api/news/reviews/completed").status_code == 401
+    assert (
+        news_client.get(
+            "/api/news/reviews/completed",
+            headers={"Authorization": "Bearer wrong-key"},
+        ).status_code
+        == 401
+    )
+
+    article = news_client.post(
+        "/api/news/articles",
+        headers=_curator_headers(),
+        json=_article_payload(
+            source_name="Press Information Bureau",
+            source_url="https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=2356119&reg=3&lang=1",
+            title="Official naval appointment notice",
+            content="Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services on 28 Dec 2026.",
+        ),
+    ).json()
+    assert (
+        news_client.post(
+            f"/api/news/articles/{article['id']}/decision",
+            headers=_curator_headers(),
+            json={
+                "decision": "approve",
+                "source_type": "official_statement",
+                "correction_status": "none_known",
+                "source_reviewed": True,
+                "public_access_confirmed": True,
+                "review_notes": "Verified official PIB source URL and content hash.",
+            },
+        ).status_code
+        == 200
+    )
+
+    report = news_client.post(
+        "/api/news/verify",
+        json={"text": "Vice Admiral Rahul Vilas Gokhale assumed charge as Controller Personnel Services on 28 Dec 2026."},
+    ).json()
+    original_report_verdict = report["verdict"]
+    original_claim_verdict = report["claims"][0]["verdict"]
+    assert original_report_verdict == "Human Review Required"
+    assert original_claim_verdict == "human_review_required"
+
+    # Request human review and check report review-status endpoint (simulates /news refresh)
+    req = news_client.post(
+        f"/api/news/reports/{report['id']}/review-request",
+        json={"claim_index": 0},
+    )
+    assert req.status_code == 201
+    review_id = req.json()["id"]
+
+    pending_status = news_client.get(f"/api/news/reports/{report['id']}/reviews")
+    assert pending_status.status_code == 200
+    assert pending_status.json()[0]["review_status"] == "pending"
+    assert pending_status.json()[0]["reviewer_decision"] is None
+    assert news_client.get("/api/news/reviews/completed", headers=_curator_headers()).json() == []
+
+    # Record a human decision that differs from the AI verdict
+    decision = news_client.post(
+        f"/api/news/reviews/{review_id}/decision",
+        headers=_curator_headers(),
+        json={
+            "decision": "supported",
+            "review_notes": "Confirmed independently against the official PIB publication.",
+        },
+    )
+    assert decision.status_code == 200
+    assert decision.json()["review_status"] == "completed"
+
+    # Refresh simulation: pending queue is empty, completed endpoint persists full record + audit
+    assert news_client.get("/api/news/review-queue", headers=_curator_headers()).json() == []
+    completed = news_client.get("/api/news/reviews/completed", headers=_curator_headers())
+    assert completed.status_code == 200
+    items = completed.json()
+    assert len(items) == 1
+    entry = items[0]
+    assert entry["id"] == review_id
+    assert entry["review_status"] == "completed"
+    assert entry["reviewer_decision"] == "supported"
+    assert entry["reviewer_notes"] == "Confirmed independently against the official PIB publication."
+    assert entry["reviewed_by"] == "curator"
+    assert entry["reviewed_at"] is not None
+    assert entry["original_report_verdict"] == original_report_verdict
+    assert entry["automated_assessment"]["verdict"] == original_claim_verdict
+    assert entry["automated_assessment"]["evidence"][0]["citation"]["content_sha256"] == article["content_hash"]
+    assert [event["action"] for event in entry["audit_history"]] == [
+        "news.claim_review.requested",
+        "news.claim_review.completed",
+    ]
+
+    # /news refresh status endpoint reflects completed human decision without leaking curator notes
+    after_status = news_client.get(f"/api/news/reports/{report['id']}/reviews").json()
+    assert after_status[0]["review_status"] == "completed"
+    assert after_status[0]["reviewer_decision"] == "supported"
+    assert "reviewer_notes" not in after_status[0]
+
+    # Original AI report remains completely untouched
+    stored_report = news_client.get(f"/api/news/reports/{report['id']}").json()
+    assert stored_report["verdict"] == original_report_verdict
+    assert stored_report["claims"][0]["verdict"] == original_claim_verdict
+
+
+def test_relative_database_url_resolves_to_project_root_regardless_of_cwd(monkeypatch):
+    from pathlib import Path
+    from app.config import PROJECT_ROOT, resolve_database_url
+
+    expected_path = (PROJECT_ROOT / "backend" / "var" / "vajra_net.db").resolve().as_posix()
+    expected_url = f"sqlite:///{expected_path}"
+
+    # Simulate launching from backend/ subdirectory
+    monkeypatch.chdir(PROJECT_ROOT / "backend")
+    assert resolve_database_url("sqlite:///./backend/var/vajra_net.db") == expected_url
+    assert resolve_database_url("sqlite:///backend/var/vajra_net.db") == expected_url
+
+    # Simulate launching from repository root
+    monkeypatch.chdir(PROJECT_ROOT)
+    assert resolve_database_url("sqlite:///./backend/var/vajra_net.db") == expected_url
+
+    # In-memory and absolute URLs stay untouched
+    assert resolve_database_url("sqlite:///:memory:") == "sqlite:///:memory:"
+    absolute_url = f"sqlite:///{(Path(expected_path)).as_posix()}"
+    assert resolve_database_url(absolute_url) == absolute_url
 

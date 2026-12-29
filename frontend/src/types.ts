@@ -193,6 +193,7 @@ export interface NewsVerificationReport {
   id: string;
   created_at: string;
   analyzed_at: string;
+  processing_ms?: number;
   verdict: "Supported by Evidence" | "Contradicted by Evidence" | "Insufficient Evidence" | "Human Review Required";
   submitted_text: string;
   claims: NewsClaimAssessment[];
@@ -229,14 +230,36 @@ export interface NewsFeed {
   terms_url: string | null;
 }
 
+export interface AuditHistoryEntry {
+  action: string;
+  created_at: string;
+  details: Record<string, unknown>;
+}
+
+export interface NewsReportClaimReview {
+  id: string;
+  claim_index: number;
+  review_status: "pending" | "completed";
+  reviewer_decision: "supported" | "contradicted" | "insufficient" | "needs_more_evidence" | null;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
 export interface NewsReviewQueueItem {
   id: string;
   news_report_id: string;
   claim_index: number;
   claim_text: string;
   submitted_text: string | null;
+  original_report_verdict?: NewsVerificationReport["verdict"] | null;
   automated_assessment: NewsClaimAssessment;
   review_status: "pending" | "completed";
+  reviewer_decision?: "supported" | "contradicted" | "insufficient" | "needs_more_evidence" | null;
+  reviewer_notes?: string | null;
+  reviewed_by?: string | null;
+  created_at?: string;
+  reviewed_at?: string | null;
+  audit_history?: AuditHistoryEntry[];
 }
 
 export interface AnalysisSummary {

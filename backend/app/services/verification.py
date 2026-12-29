@@ -6,12 +6,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import ReferenceVersion
-from app.services.embeddings import embedding_status
-from app.services.news_evidence import article_citation, search_approved_news_articles
+from app.services.embeddings import embed_texts, embedding_status
+from app.services.news_evidence import (
+    article_citation,
+    load_approved_news_articles,
+    search_approved_news_articles,
+    select_news_candidates,
+)
 from app.services.ner import extract_named_entities, ner_status
 from app.services.nli import classify_pairs, nli_status
 from app.services.pdf_parser import ExtractedPDF
-from app.services.reference_service import search_approved_chunks
+from app.services.reference_service import load_approved_chunks, search_approved_chunks
 from app.services.recruitment import FIELD_LABELS, extract_recruitment_fields, normalize
 
 
@@ -221,45 +226,12 @@ def _explain(evidence: list[dict], verdict: str) -> str:
     return "One or more extracted fields lack comparable approved evidence. The result is insufficient evidence, not a confirmation or rejection."
 
 
-def verify_claim(
-    db: Session,
+def _finalize_claim_result(
     claim: str,
+    results: list[dict[str, Any]],
     *,
-    reference_id: str | None = None,
-    top_k: int = 5,
-    include_news_articles: bool = False,
+    include_news_articles: bool,
 ) -> dict[str, Any]:
-    candidate_version_ids = None
-    if reference_id:
-        records = db.scalars(
-            select(ReferenceVersion).where(
-                ReferenceVersion.reference_id == reference_id,
-                ReferenceVersion.review_status == "approved",
-            )
-        ).all()
-        candidate_version_ids = [record.id for record in records]
-    retrieved = search_approved_chunks(
-        db, claim, top_k=top_k, reference_version_ids=candidate_version_ids
-    )
-    assessments = classify_pairs([(item["content"], claim) for item in retrieved])
-    results = []
-    for item, assessment in zip(retrieved, assessments, strict=True):
-        results.append({
-            "status": assessment["label"],
-            "assessment": assessment,
-            "similarity": item["similarity"],
-            "citation": _citation(item),
-        })
-    if include_news_articles:
-        articles = search_approved_news_articles(db, claim, top_k=top_k)
-        article_assessments = classify_pairs([(item["assessment_text"], claim) for item in articles])
-        for item, assessment in zip(articles, article_assessments, strict=True):
-            results.append({
-                "status": assessment["label"],
-                "assessment": assessment,
-                "similarity": item["similarity"],
-                "citation": article_citation(item),
-            })
     verdict = "insufficient"
     labels = {item["status"] for item in results if item["status"] in {"supported", "contradicted"}}
     if labels == {"supported", "contradicted"}:
@@ -315,3 +287,127 @@ def verify_claim(
         "temporal_context": temporal_context,
         "explanation": explanation,
     }
+
+
+def verify_claims_batch(
+    db: Session,
+    claims: list[str],
+    *,
+    reference_id: str | None = None,
+    top_k: int = 5,
+    include_news_articles: bool = False,
+) -> list[dict[str, Any]]:
+    if not claims:
+        return []
+
+    candidate_version_ids = None
+    if reference_id:
+        records = db.scalars(
+            select(ReferenceVersion).where(
+                ReferenceVersion.reference_id == reference_id,
+                ReferenceVersion.review_status == "approved",
+            )
+        ).all()
+        candidate_version_ids = [record.id for record in records]
+
+    is_sqlite = db.get_bind().dialect.name != "postgresql"
+    preloaded_chunks = (
+        load_approved_chunks(db, reference_version_ids=candidate_version_ids)
+        if is_sqlite
+        else None
+    )
+    has_chunk_candidates = (
+        bool(preloaded_chunks)
+        if preloaded_chunks is not None
+        else (candidate_version_ids is None or bool(candidate_version_ids))
+    )
+    approved_articles = (
+        load_approved_news_articles(db) if include_news_articles else []
+    )
+    per_claim_news_candidates = [
+        select_news_candidates(approved_articles, claim) if include_news_articles else []
+        for claim in claims
+    ]
+
+    # Embed each claim at most once in a single batch, and only when retrieval will use it.
+    semantic_available = embedding_status()["status"] != "unavailable"
+    query_vectors: dict[int, list[float]] = {}
+    if semantic_available:
+        needed_indices = [
+            index
+            for index in range(len(claims))
+            if has_chunk_candidates or bool(per_claim_news_candidates[index])
+        ]
+        if needed_indices:
+            vectors = embed_texts([claims[index] for index in needed_indices])
+            for index, vector in zip(needed_indices, vectors, strict=True):
+                query_vectors[index] = vector
+
+    # Retrieve evidence across all claims and accumulate one shared NLI batch.
+    per_claim_evidence_meta: list[list[tuple[float, dict[str, Any], int]]] = []
+    nli_pairs: list[tuple[str, str]] = []
+    for index, claim in enumerate(claims):
+        claim_items: list[tuple[float, dict[str, Any], int]] = []
+        if has_chunk_candidates:
+            retrieved = search_approved_chunks(
+                db,
+                claim,
+                top_k=top_k,
+                reference_version_ids=candidate_version_ids,
+                query_vector=query_vectors.get(index),
+                preloaded_chunks=preloaded_chunks,
+            )
+            for item in retrieved:
+                pair_index = len(nli_pairs)
+                nli_pairs.append((item["content"], claim))
+                claim_items.append((item["similarity"], _citation(item), pair_index))
+        if include_news_articles and per_claim_news_candidates[index]:
+            articles = search_approved_news_articles(
+                db,
+                claim,
+                top_k=top_k,
+                approved_articles=approved_articles,
+                query_vector=query_vectors.get(index),
+                preselected_candidates=per_claim_news_candidates[index],
+            )
+            for item in articles:
+                pair_index = len(nli_pairs)
+                nli_pairs.append((item["assessment_text"], claim))
+                claim_items.append((item["similarity"], article_citation(item), pair_index))
+        per_claim_evidence_meta.append(claim_items)
+
+    # One batched NLI call across all claims (deduplicated internally).
+    nli_results = classify_pairs(nli_pairs) if nli_pairs else []
+
+    final_results: list[dict[str, Any]] = []
+    for claim, claim_items in zip(claims, per_claim_evidence_meta, strict=True):
+        results = [
+            {
+                "status": nli_results[pair_index]["label"],
+                "assessment": nli_results[pair_index],
+                "similarity": similarity,
+                "citation": citation,
+            }
+            for similarity, citation, pair_index in claim_items
+        ]
+        final_results.append(
+            _finalize_claim_result(claim, results, include_news_articles=include_news_articles)
+        )
+    return final_results
+
+
+def verify_claim(
+    db: Session,
+    claim: str,
+    *,
+    reference_id: str | None = None,
+    top_k: int = 5,
+    include_news_articles: bool = False,
+) -> dict[str, Any]:
+    return verify_claims_batch(
+        db,
+        [claim],
+        reference_id=reference_id,
+        top_k=top_k,
+        include_news_articles=include_news_articles,
+    )[0]

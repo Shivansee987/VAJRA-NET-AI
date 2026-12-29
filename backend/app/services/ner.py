@@ -1,4 +1,5 @@
 import logging
+from threading import Lock
 from typing import Any
 
 from app.config import get_settings
@@ -8,6 +9,7 @@ from app.services.model_paths import resolve_model_path
 _ner_pipeline = None
 _ner_error: str | None = None
 _ner_inference_error: str | None = None
+_ner_lock = Lock()
 logger = logging.getLogger(__name__)
 
 
@@ -17,30 +19,35 @@ def _load_ner_pipeline():
         return _ner_pipeline
     if _ner_error is not None:
         return None
-    settings = get_settings()
-    try:
-        from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
+    with _ner_lock:
+        if _ner_pipeline is not None:
+            return _ner_pipeline
+        if _ner_error is not None:
+            return None
+        settings = get_settings()
+        try:
+            from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
 
-        tokenizer = AutoTokenizer.from_pretrained(
-            resolve_model_path(settings.ner_model_name),
-            local_files_only=settings.ai_models_local_only,
-        )
-        model = AutoModelForTokenClassification.from_pretrained(
-            resolve_model_path(settings.ner_model_name),
-            local_files_only=settings.ai_models_local_only,
-        )
-        _ner_pipeline = pipeline(
-            "token-classification",
-            model=model,
-            tokenizer=tokenizer,
-            aggregation_strategy="simple",
-            stride=64,
-            device=-1,
-        )
-    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as error:
-        _ner_error = f"{type(error).__name__}: {error}"
-        logger.exception("Could not load NER model %s", settings.ner_model_name)
-    return _ner_pipeline
+            tokenizer = AutoTokenizer.from_pretrained(
+                resolve_model_path(settings.ner_model_name),
+                local_files_only=settings.ai_models_local_only,
+            )
+            model = AutoModelForTokenClassification.from_pretrained(
+                resolve_model_path(settings.ner_model_name),
+                local_files_only=settings.ai_models_local_only,
+            )
+            _ner_pipeline = pipeline(
+                "token-classification",
+                model=model,
+                tokenizer=tokenizer,
+                aggregation_strategy="simple",
+                stride=64,
+                device=-1,
+            )
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError) as error:
+            _ner_error = f"{type(error).__name__}: {error}"
+            logger.exception("Could not load NER model %s", settings.ner_model_name)
+        return _ner_pipeline
 
 
 def extract_named_entities(text: str) -> list[dict[str, Any]]:

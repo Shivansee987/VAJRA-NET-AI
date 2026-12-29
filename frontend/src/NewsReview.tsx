@@ -20,6 +20,7 @@ export default function NewsReview() {
   const [articles, setArticles] = useState<NewsArticle[] | null>(null);
   const [approvedArticles, setApprovedArticles] = useState<NewsArticle[] | null>(null);
   const [claims, setClaims] = useState<NewsReviewQueueItem[] | null>(null);
+  const [completedClaims, setCompletedClaims] = useState<NewsReviewQueueItem[] | null>(null);
   const [feeds, setFeeds] = useState<NewsFeed[] | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -43,13 +44,15 @@ export default function NewsReview() {
     if (!preserveNotice) setNotice("");
     setBusy(true);
     try {
-      const [pendingArticles, pendingClaims, currentApprovedArticles] = await Promise.all([
+      const [pendingArticles, pendingClaims, finishedClaims, currentApprovedArticles] = await Promise.all([
         api.newsArticleQueue(key),
         api.newsClaimReviewQueue(key),
+        api.completedNewsClaimReviews(key),
         api.approvedNewsArticles(),
       ]);
       setArticles(pendingArticles);
       setClaims(pendingClaims);
+      setCompletedClaims(finishedClaims);
       setApprovedArticles(currentApprovedArticles);
       try {
         setFeeds(await api.newsFeeds(key));
@@ -84,7 +87,8 @@ export default function NewsReview() {
     setBusyId(feed.id); setError(""); setNotice("");
     try {
       const result = await api.ingestNewsFeed(key, feed.id);
-      setNotice(`${feed.name}: retrieved ${result.retrieved_items}; added ${result.inserted} pending item(s); ${result.duplicates} duplicate(s).`);
+      const warningSuffix = result.warning ? ` Note: ${result.warning}` : "";
+      setNotice(`${feed.name}: retrieved ${result.retrieved_items}; added ${result.inserted} pending item(s); ${result.duplicates} duplicate(s).${warningSuffix}`);
       await loadQueue(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `Could not retrieve ${feed.name}.`);
@@ -234,6 +238,44 @@ export default function NewsReview() {
             <button type="button" disabled={!key || !claimDecisions[item.id] || (claimNotes[item.id] ?? "").trim().length < 10 || busyId === item.id} onClick={() => decideClaim(item)} className="mt-2 rounded-lg border border-cyan/20 bg-cyan/[0.07] px-3 py-2 text-[10px] text-cyan disabled:opacity-40">{busyId === item.id ? "Recording…" : "Record human decision"}</button>
           </div>)}</div> : <EmptyState title="No open claim reviews" detail="Users can request review from a saved news assessment. Completed decisions remain in the audit history." />}
           {audit && <div className="mt-4 border-t border-white/[0.06] pt-3"><p className="text-xs font-medium text-white">Recent reviewer audit</p>{audit.map((item, index) => <p key={`${item.action}-${index}`} className="mt-1 text-[10px] text-slate-500">{item.action} · {new Date(item.created_at).toLocaleString()} · {String(item.details.decision ?? "request logged")}</p>)}</div>}
+        </Panel>
+        <Panel className="p-5">
+          <div className="mb-4 flex items-center justify-between"><div><p className="text-sm font-medium text-white">Completed Reviews</p><p className="mt-1 text-xs text-slate-500">Persisted human decisions and audit trails loaded from the database. Original AI assessments remain unchanged.</p></div><ShieldCheck size={16} className="text-mint" /></div>
+          {completedClaims === null ? <p className="text-xs text-slate-600">Load curator data to view completed claim reviews and audit history.</p> : completedClaims.length ? <div className="space-y-3">{completedClaims.map((item) => <div key={item.id} className="rounded-lg border border-mint/15 bg-mint/[0.02] p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="text-xs font-medium leading-5 text-slate-200">{item.claim_text}</p>
+              <span className="rounded-full border border-mint/20 bg-mint/10 px-2.5 py-0.5 text-[10px] text-mint">Human: {(item.reviewer_decision ?? "recorded").replaceAll("_", " ")}</span>
+            </div>
+            <div className="mt-2 rounded-md border border-white/[0.06] bg-black/15 p-2.5 text-[10px] text-slate-400">
+              <p className="font-medium text-slate-300">Original AI assessment (unchanged)</p>
+              <p className="mt-1">Report verdict: {item.original_report_verdict ?? "unavailable"} · Claim verdict: {(item.automated_assessment?.verdict ?? "unavailable").replaceAll("_", " ")}</p>
+              {item.automated_assessment?.explanation && <p className="mt-1 text-slate-500">{item.automated_assessment.explanation}</p>}
+            </div>
+            <div className="mt-2 rounded-md border border-mint/10 bg-black/15 p-2.5 text-[10px] text-slate-300">
+              <p className="font-medium text-mint">Human reviewer decision</p>
+              <p className="mt-1">Decision: {(item.reviewer_decision ?? "unavailable").replaceAll("_", " ")} · Reviewer: {item.reviewed_by ?? "curator"} · Reviewed: {item.reviewed_at ? new Date(item.reviewed_at).toLocaleString() : "timestamp unavailable"}</p>
+              {item.reviewer_notes && <p className="mt-1 whitespace-pre-wrap text-slate-400">Notes: {item.reviewer_notes}</p>}
+            </div>
+            {(item.automated_assessment?.evidence?.length ?? 0) > 0 && <div className="mt-2 space-y-2">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-slate-500">Linked evidence</p>
+              {item.automated_assessment.evidence.map((evidence, index) => (
+                <div key={`${item.id}-ev-${index}`} className="rounded-md bg-white/[0.02] p-2 text-[10px] text-slate-400">
+                  <p>{evidence.citation?.authority ?? "Approved source"} · {evidence.citation?.source_type?.replaceAll("_", " ") ?? "source"} · published {evidence.citation?.published_at ? new Date(evidence.citation.published_at).toLocaleDateString() : "date unknown"}</p>
+                  {(evidence.citation?.content_sha256 ?? evidence.citation?.document_sha256) && <p className="mt-1 break-all text-[9px] text-slate-600">SHA-256 · {evidence.citation?.content_sha256 ?? evidence.citation?.document_sha256}</p>}
+                  {evidence.citation?.snippet && <blockquote className="mt-1 border-l border-cyan/25 pl-2 text-slate-400">{evidence.citation.snippet}</blockquote>}
+                  {evidence.citation?.source_url && <a href={evidence.citation.source_url} target="_blank" rel="noreferrer" className="mt-1 inline-block break-all text-cyan hover:text-white">{evidence.citation.source_url}</a>}
+                </div>
+              ))}
+            </div>}
+            <div className="mt-2 border-t border-white/[0.06] pt-2">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-slate-500">Audit history</p>
+              {(item.audit_history?.length ?? 0) > 0 ? item.audit_history!.map((event, index) => (
+                <p key={`${item.id}-audit-${event.action}-${index}`} className="mt-1 text-[10px] text-slate-500">
+                  {event.action} · {new Date(event.created_at).toLocaleString()}{event.details.decision ? ` · ${String(event.details.decision).replaceAll("_", " ")}` : ""}
+                </p>
+              )) : <p className="mt-1 text-[10px] text-slate-600">No audit events found for this review record.</p>}
+            </div>
+          </div>)}</div> : <EmptyState title="No completed claim reviews" detail="Completed curator decisions will stay listed here with linked evidence and audit history after page refreshes." />}
         </Panel>
       </div>
     </div>

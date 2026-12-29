@@ -1,17 +1,30 @@
 import type {
-  AnalysisHistoryRecord, AnalysisSummary, ModelStatus, NewsVerificationReport, ReferenceRecord,
-  NewsArticle, NewsFeed, NewsReviewQueueItem, ReportSummary, VerificationReport, WebsiteRiskReport,
+  AnalysisHistoryRecord, AnalysisSummary, AuditHistoryEntry, ModelStatus, NewsReportClaimReview,
+  NewsVerificationReport, ReferenceRecord, NewsArticle, NewsFeed, NewsReviewQueueItem,
+  ReportSummary, VerificationReport, WebsiteRiskReport,
 } from "./types";
 
 const defaultApiBase = import.meta.env.DEV ? "http://127.0.0.1:8000/api" : "/api";
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? defaultApiBase).replace(/\/$/, "");
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+const DEFAULT_TIMEOUT_MS = 15_000;
+const AI_TIMEOUT_MS = 90_000;
+
+async function request<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, init);
-  } catch {
+    response = await fetch(`${API_BASE}${path}`, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error(
+        `Request timed out after ${Math.round(timeoutMs / 1000)} seconds. If local AI models are warming up, please retry.`,
+      );
+    }
     throw new Error("Cannot reach the VAJRA-NET API. Check that the backend is running.");
+  } finally {
+    window.clearTimeout(timer);
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -20,14 +33,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function requestBlob(path: string, key: string): Promise<Blob> {
+async function requestBlob(path: string, key: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Blob> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
       headers: { Authorization: `Bearer ${key}` },
+      signal: controller.signal,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error(`Document request timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
+    }
     throw new Error("Cannot reach the VAJRA-NET API. Check that the backend is running.");
+  } finally {
+    window.clearTimeout(timer);
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -41,7 +62,7 @@ export const api = {
   verifyRecruitment: (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return request<VerificationReport>("/verify/recruitment", { method: "POST", body: form });
+    return request<VerificationReport>("/verify/recruitment", { method: "POST", body: form }, AI_TIMEOUT_MS);
   },
   reports: () => request<ReportSummary[]>("/reports?limit=100"),
   report: (id: string) => request<VerificationReport>(`/reports/${encodeURIComponent(id)}`),
@@ -98,8 +119,12 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
-    }),
+    }, AI_TIMEOUT_MS),
   newsReports: () => request<Array<Pick<NewsVerificationReport, "id" | "created_at" | "verdict"> & { preview: string }>>("/news/reports"),
+  newsReport: (reportId: string) =>
+    request<NewsVerificationReport>(`/news/reports/${encodeURIComponent(reportId)}`),
+  newsReportReviews: (reportId: string) =>
+    request<NewsReportClaimReview[]>(`/news/reports/${encodeURIComponent(reportId)}/reviews`),
   requestNewsReview: (reportId: string, claimIndex: number) =>
     request<{ id: string; review_status: string }>(`/news/reports/${encodeURIComponent(reportId)}/review-request`, {
       method: "POST",
@@ -114,7 +139,16 @@ export const api = {
   }),
   approvedNewsArticles: () => request<NewsArticle[]>("/news/articles"),
   ingestNewsFeed: (key: string, feedId: string) =>
-    request<{ source_id: string; retrieved_items: number; inserted: number; duplicates: number; pending_review: number }>(
+    request<{
+      source_id: string;
+      retrieved_items: number;
+      inserted: number;
+      duplicates: number;
+      pending_review: number;
+      skipped_missing_excerpt?: number;
+      skipped_invalid_url?: number;
+      warning?: string | null;
+    }>(
       `/news/feeds/${encodeURIComponent(feedId)}/ingest`,
       { method: "POST", headers: { Authorization: `Bearer ${key}` } },
     ),
@@ -163,6 +197,9 @@ export const api = {
   newsClaimReviewQueue: (key: string) => request<NewsReviewQueueItem[]>("/news/review-queue", {
     headers: { Authorization: `Bearer ${key}` },
   }),
+  completedNewsClaimReviews: (key: string) => request<NewsReviewQueueItem[]>("/news/reviews/completed", {
+    headers: { Authorization: `Bearer ${key}` },
+  }),
   decideNewsClaimReview: (
     key: string,
     reviewId: string,
@@ -174,7 +211,7 @@ export const api = {
     body: JSON.stringify({ decision, review_notes: reviewNotes }),
   }),
   newsReviewHistory: (key: string, reviewId: string) =>
-    request<Array<{ action: string; created_at: string; details: Record<string, unknown> }>>(
+    request<AuditHistoryEntry[]>(
       `/news/reviews/${encodeURIComponent(reviewId)}/history`,
       { headers: { Authorization: `Bearer ${key}` } },
     ),
