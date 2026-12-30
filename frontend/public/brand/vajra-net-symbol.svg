@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="VAJRA-NET AI Symbol">
+  <defs>
+    <linearGradient id="vajra-sym-grad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9CAF88" />
+      <stop offset="100%" stop-color="#CC5500" />
+    </linearGradient>
+  </defs>
+  <path d="M32 4L52 12L58 32L52 52L32 60L12 52L6 32L12 12L32 4Z" stroke="url(#vajra-sym-grad)" stroke-width="2" stroke-opacity="0.55" />
+  <path d="M32 10L39 21L32 25L25 21L32 10Z" stroke="#9CAF88" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M32 54L39 43L32 39L25 43L32 54Z" stroke="#CC5500" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M13 32L23 25L27 32L23 39L13 32Z" stroke="url(#vajra-sym-grad)" stroke-width="2" stroke-linejoin="round" />
+  <path d="M51 32L41 25L37 32L41 39L51 32Z" stroke="url(#vajra-sym-grad)" stroke-width="2" stroke-linejoin="round" />
+  <path d="M32 24L40 32L32 40L24 32L32 24Z" fill="url(#vajra-sym-grad)" fill-opacity="0.22" stroke="#9CAF88" stroke-width="2.2" stroke-linejoin="round" />
+  <circle cx="32" cy="32" r="2.8" fill="#CC5500" />
+  <circle cx="32" cy="10" r="2" fill="#9CAF88" />
+  <circle cx="32" cy="54" r="2" fill="#CC5500" />
+  <circle cx="13" cy="32" r="2" fill="#9CAF88" />
+  <circle cx="51" cy="32" r="2" fill="#CC5500" />
+</svg>

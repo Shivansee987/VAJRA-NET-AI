@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="fav-verdant" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9CAF88" />
+      <stop offset="100%" stop-color="#CC5500" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#171F1B" />
+  <rect x="2" y="2" width="60" height="60" rx="12" stroke="url(#fav-verdant)" stroke-opacity="0.45" stroke-width="1.5" />
+  <path d="M32 10L39 21L32 25L25 21L32 10Z" stroke="#9CAF88" stroke-width="2.4" stroke-linejoin="round" />
+  <path d="M32 54L39 43L32 39L25 43L32 54Z" stroke="#CC5500" stroke-width="2.4" stroke-linejoin="round" />
+  <path d="M13 32L23 25L27 32L23 39L13 32Z" stroke="url(#fav-verdant)" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M51 32L41 25L37 32L41 39L51 32Z" stroke="url(#fav-verdant)" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M32 24L40 32L32 40L24 32L32 24Z" fill="url(#fav-verdant)" fill-opacity="0.24" stroke="#9CAF88" stroke-width="2.2" stroke-linejoin="round" />
+  <circle cx="32" cy="32" r="3" fill="#F5F0E8" />
+</svg>

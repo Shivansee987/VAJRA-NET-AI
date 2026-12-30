@@ -19,8 +19,11 @@ def test_initial_alembic_revision_creates_complete_schema(tmp_path, monkeypatch)
         tables = set(inspector.get_table_names())
         article_columns = {column["name"] for column in inspector.get_columns("news_evidence_articles")}
         discovery_columns = {column["name"] for column in inspector.get_columns("news_discovery_candidates")}
+        chunk_indexes = {idx["name"] for idx in inspector.get_indexes("reference_chunks")}
     finally:
         engine.dispose()
+    assert "ix_reference_chunks_embedding_hnsw" not in chunk_indexes
+    assert "ix_reference_chunks_reference_version_id" in chunk_indexes
     assert {
         "alembic_version",
         "verification_reports",
@@ -56,3 +59,17 @@ def test_initial_alembic_revision_creates_complete_schema(tmp_path, monkeypatch)
         "review_status",
         "evidence_article_id",
     } <= discovery_columns
+
+
+def test_postgresql_offline_migration_includes_hnsw_index(monkeypatch, capsys):
+    monkeypatch.setattr(
+        get_settings(),
+        "database_url",
+        "postgresql+psycopg://vajra:pass@localhost:5432/vajra_net",
+    )
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.upgrade(config, "head", sql=True)
+    sql_output = capsys.readouterr().out
+    assert "ix_reference_chunks_embedding_hnsw" in sql_output
+    assert "USING hnsw" in sql_output
+    assert "CREATE TABLE news_discovery_candidates" in sql_output

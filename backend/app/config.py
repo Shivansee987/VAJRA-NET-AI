@@ -48,7 +48,18 @@ class Settings(BaseSettings):
     max_reference_chunks: int = Field(default=1500, gt=0, le=5000)
     rate_limit_requests: int = Field(default=60, gt=0, le=10000)
     rate_limit_window_seconds: int = Field(default=60, gt=0, le=3600)
+    redis_url: str = ""
     trust_proxy_headers: bool = False
+    db_pool_size: int = Field(default=10, ge=1, le=100)
+    db_max_overflow: int = Field(default=20, ge=0, le=200)
+    db_pool_timeout: int = Field(default=30, ge=1, le=300)
+    db_pool_recycle: int = Field(default=1800, ge=60, le=86400)
+    auth_mode: str = "shared_key"
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_jwks_url: str = ""
+    oidc_mfa_required: bool = False
+    log_format: str = "text"
     news_feed_sources_json: str = "[]"
     news_feed_allowed_hosts: str = ""
 

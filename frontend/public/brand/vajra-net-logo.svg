@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 64" fill="none" role="img" aria-label="VAJRA-NET AI Logo">
+  <defs>
+    <linearGradient id="logo-verdant" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9CAF88" />
+      <stop offset="100%" stop-color="#CC5500" />
+    </linearGradient>
+  </defs>
+  <path d="M32 6L50 13L56 32L50 51L32 58L14 51L8 32L14 13L32 6Z" stroke="url(#logo-verdant)" stroke-width="1.8" stroke-opacity="0.55" />
+  <path d="M32 11L38.5 21L32 25L25.5 21L32 11Z" stroke="#9CAF88" stroke-width="2" stroke-linejoin="round" />
+  <path d="M32 53L38.5 43L32 39L25.5 43L32 53Z" stroke="#CC5500" stroke-width="2" stroke-linejoin="round" />
+  <path d="M14 32L23.5 25.5L27 32L23.5 38.5L14 32Z" stroke="url(#logo-verdant)" stroke-width="1.8" stroke-linejoin="round" />
+  <path d="M50 32L40.5 25.5L37 32L40.5 38.5L50 32Z" stroke="url(#logo-verdant)" stroke-width="1.8" stroke-linejoin="round" />
+  <path d="M32 24.5L39.5 32L32 39.5L24.5 32L32 24.5Z" fill="url(#logo-verdant)" fill-opacity="0.22" stroke="#9CAF88" stroke-width="2" stroke-linejoin="round" />
+  <circle cx="32" cy="32" r="2.6" fill="#CC5500" />
+  <text x="72" y="33" fill="#F5F0E8" font-family="Inter, system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="3">VAJRA-NET</text>
+  <rect x="234" y="16" width="34" height="20" rx="5" fill="url(#logo-verdant)" fill-opacity="0.18" stroke="url(#logo-verdant)" stroke-width="1.2" />
+  <text x="251" y="30" text-anchor="middle" fill="#9CAF88" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">AI</text>
+  <text x="72" y="49" fill="#A7A7A7" font-family="DM Mono, ui-monospace, monospace" font-size="9" font-weight="500" letter-spacing="2.4">VERDANT INTELLIGENCE</text>
+</svg>

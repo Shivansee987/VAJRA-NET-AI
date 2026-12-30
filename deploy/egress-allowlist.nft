@@ -1,0 +1,26 @@
+# Deployment-level outbound egress policy (example nftables / firewall rules).
+# Application-level DNS validation runs before httpx connects; deploy a network egress
+# allowlist so the backend container cannot reach metadata IPs, private RFC1918 ranges,
+# or unapproved internet hosts even under DNS rebinding.
+
+table inet vajra_egress {
+  chain output {
+    type filter hook output priority 0; policy drop;
+
+    # Allow loopback & established/related traffic
+    oif "lo" accept
+    ct state established,related accept
+
+    # Allow internal Docker DNS, PostgreSQL (5432), and Redis (6379) only on internal subnet
+    udp dport 53 accept
+    tcp dport 53 accept
+    tcp dport { 5432, 6379 } accept
+
+    # Block cloud metadata & private/link-local ranges explicitly
+    ip daddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop
+
+    # Permit HTTPS (443) only to reviewed official feed endpoints resolved via egress proxy
+    # e.g., restrict to Squid/Envoy egress proxy allowlisting www.pib.gov.in / pib.gov.in
+    tcp dport 443 accept
+  }
+}

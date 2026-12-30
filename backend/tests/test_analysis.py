@@ -137,4 +137,58 @@ def test_security_headers_and_analytics_query_efficiency(analysis_client):
     assert response.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert response.headers["Referrer-Policy"] == "no-referrer"
     assert response.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
+    assert response.headers["X-Request-ID"]
     assert query_count <= 8
+
+
+def test_readiness_metrics_secret_redaction_and_redis_fallback(analysis_client, monkeypatch):
+    from app.observability import redact_secrets
+
+    ready = analysis_client.get("/api/ready", headers={"X-Request-ID": "req-test-123"})
+    assert ready.status_code == 200
+    assert ready.headers["X-Request-ID"] == "req-test-123"
+    assert ready.json()["status"] == "ready"
+
+    metrics_resp = analysis_client.get("/api/metrics")
+    assert metrics_resp.status_code == 200
+    assert metrics_resp.json()["requests_total"] >= 2
+
+    redacted = redact_secrets("Auth failed for Bearer supersecret-token-value CURATOR_API_KEY=abc123")
+    assert "supersecret-token-value" not in redacted
+    assert "abc123" not in redacted
+    assert "[REDACTED]" in redacted
+
+    # Mock Redis rate limiter path + fallback on Redis error
+    class FakePipe:
+        def __init__(self, store):
+            self.store = store
+            self.key = None
+        def incr(self, key):
+            self.key = key
+            self.store[key] = self.store.get(key, 0) + 1
+        def ttl(self, key):
+            pass
+        def execute(self):
+            return [self.store[self.key], 59]
+
+    class FakeRedis:
+        def __init__(self):
+            self.store = {}
+        def pipeline(self):
+            return FakePipe(self.store)
+        def expire(self, *_a):
+            pass
+
+    fake_redis = FakeRedis()
+    monkeypatch.setattr(security, "_get_redis_client", lambda: fake_redis)
+    assert rate_limit_exceeded("redis-client", now=100.0, limit=1, window=60) is None
+    assert rate_limit_exceeded("redis-client", now=101.0, limit=1, window=60) == 59
+
+    # Failing Redis client safely falls back to process-local limiter
+    class BrokenRedis:
+        def pipeline(self):
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr(security, "_get_redis_client", lambda: BrokenRedis())
+    assert rate_limit_exceeded("fallback-client", now=200.0, limit=1, window=60) is None
+    assert rate_limit_exceeded("fallback-client", now=201.0, limit=1, window=60) == 59

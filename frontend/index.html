@@ -1,11 +1,25 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#07111c" />
-    <meta name="description" content="Evidence-led public defence information verification." />
-    <title>VAJRA-NET AI — Verify Intelligence. Detect Deception. Build Trust.</title>
+    <meta name="theme-color" content="#07131D" />
+    <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
+    <meta name="description" content="VAJRA-NET AI — Indian Defence Intelligence Command Centre for evidence-led document, URL, and claim verification." />
+    <title>VAJRA-NET AI — Defence Intelligence Command Centre</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("vajra-theme");
+          var theme = saved === "light" || saved === "dark"
+            ? saved
+            : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+          document.documentElement.setAttribute("data-theme", theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", theme === "light" ? "#F4F3EC" : "#07131D");
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -6,17 +6,36 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: "#07111c",
-        panel: "#0d1a27",
-        cyan: "#58d7ea",
-        mint: "#8ce0b5",
-        line: "rgba(172, 202, 220, 0.12)",
+        ink: "var(--bg-canvas)",
+        "ink-2": "var(--bg-secondary)",
+        panel: "var(--bg-surface)",
+        elevated: "var(--bg-protocol)",
+        sidebar: "var(--bg-sidebar)",
+        nav: "var(--bg-nav)",
+        cyan: "var(--accent-primary)",
+        cta: "var(--accent-cta)",
+        astra: "var(--accent-secondary)",
+        mint: "var(--status-success)",
+        amber: {
+          astra: "var(--status-warning)",
+        },
+        danger: "var(--status-danger)",
+        line: "var(--border-subtle)",
+        "line-active": "var(--border-active)",
       },
       fontFamily: {
-        sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"],
+        sans: ["Inter", "Manrope", "ui-sans-serif", "system-ui", "sans-serif"],
+        mono: ["DM Mono", "ui-monospace", "SFMono-Regular", "monospace"],
+      },
+      borderRadius: {
+        lg: "8px",
+        xl: "10px",
+        "2xl": "12px",
       },
       boxShadow: {
-        glow: "0 0 36px rgba(88, 215, 234, 0.12)",
+        glow: "none",
+        card: "var(--shadow-card)",
+        elevated: "var(--shadow-elevated)",
       },
     },
   },

@@ -1,12 +1,13 @@
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from sqlalchemy import desc, select, text
+from sqlalchemy import desc, inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
 from app.models import VerificationReport
+from app.observability import metrics
 from app.services.pdf_parser import PDFExtractionError, extract_pdf_text
 from app.services.audit import record_audit_event
 from app.services.verification import verify_recruitment_document
@@ -19,6 +20,23 @@ router = APIRouter()
 def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
     return {"status": "ok", "database": "connected"}
+
+
+@router.get("/ready")
+def readiness(db: Session = Depends(get_db)):
+    db.execute(text("SELECT 1"))
+    inspector = inspect(db.get_bind())
+    tables = set(inspector.get_table_names())
+    required = {"news_evidence_articles", "news_claim_reviews", "news_discovery_candidates", "audit_events"}
+    missing = sorted(required - tables)
+    if missing:
+        raise HTTPException(status_code=503, detail=f"Database schema incomplete: {', '.join(missing)}")
+    return {"status": "ready", "database": "connected", "tables": len(tables)}
+
+
+@router.get("/metrics")
+def service_metrics():
+    return metrics.snapshot()
 
 
 @router.post("/verify/recruitment")
